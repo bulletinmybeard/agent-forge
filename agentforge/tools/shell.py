@@ -34,7 +34,7 @@ from typing import IO, TYPE_CHECKING
 
 from chalkbox.logging.bridge import get_logger
 
-from agentforge.config import get_config
+from agentforge.config import get_config, get_request_workdir
 from agentforge.tools.command_policy import evaluate
 from agentforge.tools.command_policy_store import get_effective_policy
 
@@ -706,7 +706,7 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
         docker_* tools).
 
     command: the shell command to execute (e.g., 'npm --version', 'poetry install')
-    cwd: working directory to run in (default: current directory)
+    cwd: working directory to run in (default: the folder a CLI session started in, else the current directory)
     timeout: max execution time in seconds (0 = use default 600s). Use 900+ for very large installs/scaffolding.
 
     Examples:
@@ -743,8 +743,13 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
     if err:
         return err
 
-    # Resolve working directory
+    # Resolve working directory. Without one, a CLI session's folder is the
+    # default, as long as it exists on this host (the worker may run elsewhere).
     work_dir = None
+    if not cwd:
+        session_dir = get_request_workdir()
+        if session_dir and Path(session_dir).expanduser().is_dir():
+            cwd = session_dir
     if cwd:
         expanded = os.path.expanduser(cwd)
         work_dir = Path(expanded).resolve()

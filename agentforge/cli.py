@@ -13,6 +13,7 @@ import sys
 
 from agentforge.agent import AgentLoop
 from agentforge.client import AIClient
+from agentforge.iterations import iteration_cap
 from agentforge.tools import ToolRegistry, register_all_tools, register_core_tools
 
 
@@ -21,7 +22,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("query", nargs="+", help="The task or question for the agent.")
     parser.add_argument("--profile", default=None, help="AI profile (default: config's default_profile).")
     parser.add_argument("--config", default=None, help="Path to config.yaml (default: ./config.yaml).")
-    parser.add_argument("--max-iterations", type=int, default=10)
+    parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=None,
+        help="Round cap. Omit for iterations.cli in framework-config.yaml. 0 means no cap.",
+    )
     parser.add_argument("--no-tools", action="store_true", help="Run without registering any tools.")
     parser.add_argument("--core-tools-only", action="store_true", help="Skip third-party tool plugins.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print tool activity to stderr.")
@@ -58,10 +64,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.verbose:
             print(f"[{kind}] {data}", file=sys.stderr)
 
+    cap = args.max_iterations if args.max_iterations is not None else iteration_cap("cli")
     agent = AgentLoop(
         client,
         registry,
-        max_iterations=args.max_iterations,
+        max_iterations=cap,
         verbose=args.verbose,
         on_event=on_event,
     )

@@ -14,12 +14,31 @@ import logging
 import re
 from collections import Counter
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from string import Template
 
+import agentforge
 from agentforge.client import AIClient
+from agentforge.config import request_tinker
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_TINKER_PATH = Path(agentforge.__file__).resolve().parent / "prompts" / "tinker.md"
+_TINKER_BLOCK = _TINKER_PATH.read_text(encoding="utf-8") if _TINKER_PATH.is_file() else ""
+
+
+def _with_tinker(prompt: str) -> str:
+    """Append the visual-block contract. Braces in it must not be formatted.
+
+    ``tinker.enabled: false`` leaves the prompt unchanged.
+    """
+    if not settings.tinker.enabled or not request_tinker():
+        return prompt
+    block = _TINKER_BLOCK.strip()
+    if not prompt or not block:
+        return prompt
+    return f"{prompt.rstrip()}\n\n{block}\n"
 
 
 def _stream_token_usage(raw: object) -> tuple[int, int]:
@@ -843,6 +862,7 @@ class ResponseRefiner:
             gk_prompt = GENERAL_KNOWLEDGE_SYSTEM_PROMPT
             if brief:
                 gk_prompt += BRIEF_MODE_ADDENDUM
+            gk_prompt = _with_tinker(gk_prompt)
             messages = [{"role": "system", "content": gk_prompt}]
             if conversation_history:
                 messages.extend(conversation_history)
@@ -877,6 +897,7 @@ class ResponseRefiner:
 
         if brief:
             system_prompt += BRIEF_MODE_ADDENDUM
+        system_prompt = _with_tinker(system_prompt)
 
         context = _build_context(results, max_chars=self._refiner_max_context_chars)
         user_message = USER_PROMPT.substitute(query=query, context=context)
@@ -937,6 +958,7 @@ class ResponseRefiner:
             gk_prompt = GENERAL_KNOWLEDGE_SYSTEM_PROMPT
             if brief:
                 gk_prompt += BRIEF_MODE_ADDENDUM
+            gk_prompt = _with_tinker(gk_prompt)
             messages = [{"role": "system", "content": gk_prompt}]
             if conversation_history:
                 messages.extend(conversation_history)
@@ -973,6 +995,7 @@ class ResponseRefiner:
             system_prompt += _sql_dialect_addendum(results)
         if brief:
             system_prompt += BRIEF_MODE_ADDENDUM
+        system_prompt = _with_tinker(system_prompt)
 
         context = _build_context(results, max_chars=self._refiner_max_context_chars)
         user_message = USER_PROMPT.substitute(query=query, context=context)

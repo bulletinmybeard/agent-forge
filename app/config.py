@@ -317,6 +317,18 @@ class RefinementSettings(BaseSettings):
     output_examples: bool = Field(default=_yaml.get("refinement", {}).get("output_examples", False))
 
 
+class TinkerSettings(BaseSettings):
+    """Tinker Lab components in model answers.
+
+    ``enabled: false`` skips the visual-block instructions. Answers stay
+    markdown. A tinker fence already in a saved message still renders.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="TINKER_")
+
+    enabled: bool = Field(default=bool(_yaml.get("tinker", {}).get("enabled", True)))
+
+
 class PromptRefinementSettings(BaseSettings):
     """Opening-prompt refinement for the Prompt Lab + agent endpoints.
 
@@ -686,6 +698,7 @@ class Settings(BaseSettings):
     search: SearchSettings = Field(default_factory=SearchSettings)
     refinement: RefinementSettings = Field(default_factory=RefinementSettings)
     prompt_refinement: PromptRefinementSettings = Field(default_factory=PromptRefinementSettings)
+    tinker: TinkerSettings = Field(default_factory=TinkerSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     code_context: CodeContextSettings = Field(default_factory=CodeContextSettings)
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)

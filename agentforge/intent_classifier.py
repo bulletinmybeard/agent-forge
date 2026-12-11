@@ -205,6 +205,15 @@ async def _call_llm(
     return await asyncio.to_thread(_sync_call)
 
 
+def _needs_tools_false(value: object) -> bool:
+    """True for JSON false or the string "false"."""
+    if value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == "false"
+    return False
+
+
 def classify_intent_fallback(query: str) -> RouteResult:
     prefix_result = _detect_prefix(query)
     if prefix_result:
@@ -313,6 +322,15 @@ async def classify_intent(
                 len(allowed_custom),
             )
             return _fallback(query)
+
+        # Small routers pick "agent" for anything that mentions git or a file
+        # while saying in the same verdict that no tool is needed. Trust the
+        # needs_tools answer over the mode, unless a heuristic regex already
+        # found a non-chat signal.
+        hint_mode = heuristic_hint[0] if heuristic_hint else "chat"
+        if mode != "chat" and _needs_tools_false(parsed.get("needs_tools")) and hint_mode == "chat":
+            logger.info("LLM picked %s with needs_tools=false; routing to chat", mode)
+            return RouteResult(mode="chat", reason=f"needs_tools=false (LLM said {mode}): {reason}", source="llm")
 
         return RouteResult(mode=mode, reason=reason, source="llm")
 

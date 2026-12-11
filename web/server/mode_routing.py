@@ -121,6 +121,146 @@ def is_supplied_text_transform(query: str) -> bool:
     return _SUPPLIED_TEXT_RE.search(query) is not None
 
 
+# Naming or drafting from text already in the message. "Suggest git branch
+# names from this title" is not a request to run `git branch`.
+_INLINE_ASK_RE = re.compile(
+    r"\b(?:suggest|propose|brainstorm|draft|write|generate)\b"
+    r"|\bcome\s+up\s+with\b|\bgive\s+me\b|\bthink\s+of\b"
+    r"|\bwhat(?:'s|\s+is|\s+would\s+be)\s+a\s+good\b",
+    re.IGNORECASE,
+)
+# Wording the model can produce without tools. With one of these in the
+# instruction, a source marker is not needed: "give me 3 branch names for
+# AT-4989 ..." carries the ticket inline.
+_INLINE_ARTIFACT_RE = re.compile(
+    r"\bbranch\s+names?\b"
+    r"|\bcommit\s+(?:messages?|subjects?|titles?)\b"
+    r"|\b(?:pr|mr|pull\s+request|merge\s+request)\s+(?:titles?|descriptions?)\b"
+    r"|\bchangelog\s+entr(?:y|ies)\b"
+    r"|\b(?:names?|titles?|slugs?|taglines?|headlines?|subject\s+lines?)\s+(?:for|from)\b",
+    re.IGNORECASE,
+)
+_INLINE_SOURCE_RE = re.compile(
+    r"\bfrom\s+this\b|\b(?:below|following|pasted)\b|:\s*\S|[`\"]",
+    re.IGNORECASE,
+)
+_WRITE_ASK_RE = re.compile(r"\bwrite\s+(?:me\s+)?(?:an?|some|\d+)\b", re.IGNORECASE)
+# "Write a file" / "give me the files" / "generate the patch". Checked on the
+# ask, before "write a" is stripped: that strip hides the only disk verb, and
+# the ticket key hides the rest of the sentence.
+_FILE_REQUEST_RE = re.compile(
+    r"\b(?:write(?:\s+me)?|generate|give\s+me)\b"
+    r"(?:\s+\w+){0,3}\s+"
+    r"(?:the\s+|an?\s+)?"
+    r"(?:files?|patch(?:es)?|scripts?|director(?:y|ies)|folders?)\b",
+    re.IGNORECASE,
+)
+# Jira-style key. Case-sensitive so "utf-8" or "python-3" do not count.
+_TICKET_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+_INLINE_EXECUTE_RE = re.compile(
+    r"\b(?:create|checkout|check\s+out|push|switch|apply|delete|remove|run|execute)\b"
+    r"|\bgit\s+(?:checkout|switch|commit|push|pull|add|reset|status|log|diff)\b",
+    re.IGNORECASE,
+)
+
+
+# A command for the assistant after the supplied text: "... and create it",
+# "Then push the branch." The object is a pronoun or the thing just named,
+# so a title verb ("AT-1 Create contact page") does not match.
+_TRAILING_EXECUTE_RE = re.compile(
+    r"(?:\band\b|\bthen\b|[.;!]\s)\s*(?:also\s+|then\s+)?"
+    r"(?:"
+    r"(?:create|checkout|push|switch\s+to|apply|delete|remove|run|execute|commit|open)"
+    r"\s+(?:it|them|that|this|one|the\s+(?:branch|commit|pr|mr|pull\s+request|merge\s+request|change|patch|diff|file))\b"
+    r"|check\s+(?:it|them|that|this|one)\s+out\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _instruction_before_source(preamble: str) -> str | None:
+    """Text before the inline source, or None when the message has no source.
+
+    The ticket or paragraph after "from this" or a colon is data. Words in
+    it ("edit", "link", "page") are not a request to touch a file.
+    """
+    starts = [m.start() for m in (_INLINE_SOURCE_RE.search(preamble), _TICKET_KEY_RE.search(preamble)) if m]
+    if not starts:
+        return None
+    return preamble[: min(starts)]
+
+
+def is_inline_generation(query: str) -> bool:
+    """True when the user wants wording from text already in the message.
+
+    A branch name, commit message, or title suggested from a ticket in the
+    prompt does not need git or the filesystem. An execute verb in the
+    instruction ("create the branch") stays with the classifier. Verbs inside
+    the supplied title do not.
+
+    Needs an ask verb plus either a source marker (colon, quote, "from this",
+    a ticket key) or a named artifact ("branch names", "commit message").
+    """
+    if not query:
+        return False
+    preamble = _instruction_preamble(query)
+    ask = _instruction_before_source(preamble)
+    if ask is None:
+        if not _INLINE_ARTIFACT_RE.search(preamble):
+            return False
+        ask = preamble
+    if not _INLINE_ASK_RE.search(ask):
+        return False
+    if _FILE_REQUEST_RE.search(ask):
+        return False
+    # "Write a commit message" is the ask, not a file write.
+    disk_check = _WRITE_ASK_RE.sub(" ", ask)
+    if _DISK_REQUEST_RE.search(disk_check) or _INLINE_EXECUTE_RE.search(ask):
+        return False
+    if _TRAILING_EXECUTE_RE.search(preamble[len(ask) :]):
+        return False
+    return True
+
+
+_HOW_TO_RE = re.compile(
+    r"^\s*(?:"
+    r"how\s+(?:do|can|should|would|could)\s+(?:i|you|we|one)\b"
+    r"|how\s+to\b"
+    r"|what(?:'s|\s+is|\s+are)\s+the\s+differences?\b"
+    r"|explain\b"
+    r"|why\s+(?:does|do|is|are|would|should)\b"
+    r"|what\s+does\b.*\bmean\b"
+    r"|when\s+should\b"
+    r")",
+    re.IGNORECASE,
+)
+# "How do I free space on this machine" asks about live state. Leave those
+# to the keyword rules and the LLM.
+_LIVE_STATE_RE = re.compile(
+    r"\bon\s+(?:this|my|the)\s+(?:machine|server|host|box|mac|laptop|cluster)\b"
+    r"|\b(?:right\s+now|currently|at\s+the\s+moment)\b"
+    r"|\bfor\s+me\b",
+    re.IGNORECASE,
+)
+
+
+def is_how_to_question(query: str) -> bool:
+    """True for "how do I X" / "explain X" questions answerable from knowledge.
+
+    "How do I delete a remote git branch?" names `git` and `delete`, which
+    the agent keyword rule would count as a command. The user wants the
+    answer, not the action. Paths and live-state phrases stay out.
+    """
+    if not query:
+        return False
+    instruction = instruction_for_routing(query)
+    if not _HOW_TO_RE.search(instruction):
+        return False
+    if _PATH_TOKEN_RE.search(instruction) or _LIVE_STATE_RE.search(instruction):
+        return False
+    return True
+
+
 _MD_LINK_REQUEST_RE = re.compile(r"markdown\s+links?", re.IGNORECASE)
 _LIST_ITEM_RE = re.compile(r"^\s*[-*+]\s+(.*\S)\s*$")
 _GROUPED_FILES_RE = re.compile(r"^(?P<directory>(?:~/|/).+?/)\s*\((?P<files>[^)]+)\)\s*$")

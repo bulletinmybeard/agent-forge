@@ -26,7 +26,9 @@
 #                   to a .md file relative to agentforge/ (e.g.,
 #                   markdown/custom-agents/my_agent.md).
 #
-# max_iterations:   Maximum agent loop iterations before giving up (default: 10).
+# max_iterations:   Round cap for this agent. Omit it to use
+#                   iterations.custom_agent in framework-config.yaml.
+#                   0 means no cap.
 #
 # iter_timeout:     Per-iteration model call timeout in seconds (default: 300).
 #                   Increase for agents that read many large files or work with
@@ -71,7 +73,7 @@ agents:
       - web_search              # look up Docker errors or image versions
       - web_fetch               # read Docker Hub or docs pages
     system_prompt: markdown/custom-agents/docker_ops.md
-    max_iterations: 35
+    max_iterations: 0
     description: "Docker container and Compose management specialist"
 
   # ── Code Review ─────────────────────────────────────────────────────────
@@ -101,7 +103,7 @@ agents:
       - web_search
       - web_fetch
     system_prompt: markdown/custom-agents/debug.md
-    max_iterations: 35
+    max_iterations: 0
     description: "Systematic root-cause investigation across logs, code, and infrastructure"
 
   # ── Security Audit ────────────────────────────────────────────────────
@@ -123,7 +125,7 @@ agents:
       - web_search
       - web_fetch
     system_prompt: markdown/custom-agents/security_audit.md
-    max_iterations: 35
+    max_iterations: 0
     description: "Security scan — secrets, dependencies, Docker, SSL, configurations"
 
   # ── Performance Analysis ──────────────────────────────────────────────
@@ -142,7 +144,7 @@ agents:
       - health_check
       - web_search
     system_prompt: markdown/custom-agents/perf_analysis.md
-    max_iterations: 35
+    max_iterations: 0
     description: "Performance profiling — slow queries, resource bottlenecks, latency"
 
   # ── Infrastructure Health Check ─────────────────────────────────────────
@@ -162,7 +164,7 @@ agents:
        Your job is to verify that all services are running and healthy.
        Check Docker containers, system resources, and service endpoints.
        Report any anomalies with a clear remediation plan.
-     max_iterations: 35
+     max_iterations: 0
      description: "Full-stack infrastructure health check"
 
   # ── Test Execution & Analysis ──────────────────────────────────────────
@@ -182,7 +184,7 @@ agents:
       - git_diff                 # uncommitted changes
       - shell                    # fallback for edge cases
     system_prompt: markdown/custom-agents/test_mode.md
-    max_iterations: 35
+    max_iterations: 0
     iter_timeout: 300
     description: "Run tests, diagnose failures, and suggest fixes"
 
@@ -222,7 +224,7 @@ agents:
       Use web_search/web_fetch when the answer isn't in the Knowledge Base or local
       files. Be concise, cite Knowledge Base entries by title, and say plainly when you
       can't find or do something rather than guessing.
-    max_iterations: 12
+    max_iterations: 0
     description: "Knowledge Base agent — searches indexed notes/docs (kb_search) and acts on the local machine"
 
   # ── Snippet Base (macOS app) ────────────────────────────────────────────
@@ -266,7 +268,7 @@ agents:
       - If a recipe is incomplete, do not present a partial set as a full solution.
       - If kb_search returns hits, never say the catalog is empty.
       - One short intro sentence, then the snippets. No extra commentary.
-    max_iterations: 8
+    max_iterations: 0
     description: "Snippet Base — search indexed code snippets and recipes (kb_search)"
 
   # ── AgentForge Notes (macOS menu-bar app) ───────────────────────────────
@@ -290,7 +292,7 @@ agents:
       - reminders_complete
       - reminders_delete
     system_prompt: markdown/custom-agents/notes.md
-    max_iterations: 12
+    max_iterations: 0
     description: "AgentForge Notes — personal memory assistant (kb_search, Apple Reminders, optional local read, web)"
 
   # ── Trip planner ────────────────────────────────────────────────────────
@@ -309,7 +311,7 @@ agents:
       - web_fetch
       - web_fetch_rendered
     system_prompt: markdown/custom-agents/trip.md
-    max_iterations: 20
+    max_iterations: 0
     description: "Plan a trip with a timed itinerary and an interactive map"
 
   # Add your own agents below (or in your gitignored custom_agents.yaml after
@@ -339,6 +341,6 @@ agents:
       - web_search               # look up API best practices, status codes
       - web_fetch                # read API documentation pages
     system_prompt: markdown/custom-agents/api_test.md
-    max_iterations: 35
+    max_iterations: 0
     iter_timeout: 300
     description: "API endpoint testing, validation, and exploration"

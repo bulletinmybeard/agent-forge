@@ -13,6 +13,10 @@ from chalkbox.logging.bridge import get_logger
 
 logger = get_logger(__name__)
 
+DEFAULT_EFFORT = "medium"
+_PROVIDER_FILE_KEYS = {"profiles", "provider_override_map"}
+_OLLAMA_FILE_KEYS = _PROVIDER_FILE_KEYS | {"efforts", "effort_maps"}
+
 
 def _deep_merge(base: dict, override: dict) -> dict:
     """Recursively merge *override* into *base* (override wins on conflicts)."""
@@ -32,6 +36,86 @@ def load_yaml_file(path: Path, label: str = "") -> dict[str, Any]:
             return yaml.safe_load(fh) or {}
     logger.debug("%s not found at %s, using defaults", label or path.name, path)
     return {}
+
+
+def _parse_ollama_efforts(
+    filename: str,
+    data: dict[str, Any],
+    file_profiles: dict[str, Any],
+    file_overrides: dict[str, Any],
+) -> tuple[list[str], dict[str, dict[str, str]]] | None:
+    """Validate ``efforts`` / ``effort_maps`` on ``ollama.yaml``.
+
+    Returns ``None`` when both keys are absent (one implicit ``medium`` level).
+    Otherwise ``(order, maps)`` where *maps* holds every name except ``medium``.
+    ``medium`` is the live ``provider_override_map`` and must not have a block.
+    """
+    if "efforts" not in data and "effort_maps" not in data:
+        return None
+
+    efforts = data.get("efforts")
+    if not isinstance(efforts, list) or not efforts:
+        raise ValueError(f"{filename}: 'efforts' must be a non-empty list of unique strings.")
+
+    names: list[str] = []
+    seen: set[str] = set()
+    seen_folded: set[str] = set()
+    for item in efforts:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{filename}: 'efforts' must be a non-empty list of unique strings.")
+        canonical = item.strip()
+        folded = canonical.lower()
+        if canonical in seen or folded in seen_folded:
+            raise ValueError(f"{filename}: 'efforts' repeats {canonical!r}.")
+        seen.add(canonical)
+        seen_folded.add(folded)
+        names.append(canonical)
+    if DEFAULT_EFFORT not in names:
+        raise ValueError(f"{filename}: 'efforts' must include {DEFAULT_EFFORT!r}. Got {names}.")
+
+    if "effort_maps" in data and data["effort_maps"] is not None:
+        maps = data["effort_maps"]
+    else:
+        maps = {}
+    if not isinstance(maps, dict):
+        raise ValueError(f"{filename}: 'effort_maps' must be a dict, got {type(maps).__name__}.")
+
+    expected = [name for name in names if name != DEFAULT_EFFORT]
+    actual = set(maps)
+    if DEFAULT_EFFORT in actual:
+        raise ValueError(
+            f"{filename}: 'effort_maps' must not contain {DEFAULT_EFFORT!r}. "
+            f"{DEFAULT_EFFORT} uses provider_override_map."
+        )
+    extra_names = sorted(actual - set(expected), key=str)
+    missing_names = sorted(set(expected) - actual, key=str)
+    if extra_names or missing_names:
+        raise ValueError(
+            f"{filename}: 'effort_maps' must have an entry for every effort except {DEFAULT_EFFORT!r}. "
+            f"Missing: {missing_names}. Extra: {extra_names}."
+        )
+
+    override_keys = set(file_overrides)
+    parsed: dict[str, dict[str, str]] = {}
+    for name in expected:
+        mapping = maps[name]
+        if not isinstance(mapping, dict):
+            raise ValueError(f"{filename}: effort_maps.{name} must be a dict, got {type(mapping).__name__}.")
+        map_keys = set(mapping)
+        if map_keys != override_keys:
+            missing_keys = sorted(override_keys - map_keys, key=str)
+            extra_keys = sorted(map_keys - override_keys, key=str)
+            raise ValueError(
+                f"{filename}: effort_maps.{name} keys must equal provider_override_map. "
+                f"Missing: {missing_keys}. Extra: {extra_keys}."
+            )
+        level_map: dict[str, str] = {}
+        for key, value in mapping.items():
+            if not isinstance(value, str) or value not in file_profiles:
+                raise ValueError(f"{filename}: effort_maps.{name}.{key} names unknown profile {value!r}.")
+            level_map[str(key)] = value
+        parsed[name] = level_map
+    return names, parsed
 
 
 def merge_split_profiles(raw: dict[str, Any], config_dir: Path) -> None:
@@ -58,12 +142,11 @@ def merge_split_profiles(raw: dict[str, Any], config_dir: Path) -> None:
                 f"{yaml_file} must contain a top-level dict (with `profiles:` and/or `provider_override_map:` keys)"
             )
 
-        unknown = set(data) - {"profiles", "provider_override_map"}
+        allowed = _OLLAMA_FILE_KEYS if stem == "ollama" else _PROVIDER_FILE_KEYS
+        unknown = set(data) - allowed
         if unknown:
-            raise ValueError(
-                f"{yaml_file.name}: unknown top-level key(s) {sorted(unknown)}. "
-                f"Allowed: 'profiles', 'provider_override_map'."
-            )
+            allowed_list = ", ".join(repr(key) for key in sorted(allowed))
+            raise ValueError(f"{yaml_file.name}: unknown top-level key(s) {sorted(unknown)}. Allowed: {allowed_list}.")
 
         file_profiles = data.get("profiles") or {}
         if file_profiles:
@@ -98,12 +181,21 @@ def merge_split_profiles(raw: dict[str, Any], config_dir: Path) -> None:
             override_map[stem] = {**existing, **file_overrides}
             loaded_overrides += len(file_overrides)
 
+        if stem == "ollama":
+            parsed = _parse_ollama_efforts(yaml_file.name, data, file_profiles, file_overrides)
+            if parsed is not None:
+                ai["_effort_order"], ai["_effort_maps"] = parsed
+
         logger.debug(
             "Loaded %d profile(s), %d override(s) from %s",
             len(file_profiles),
             len(file_overrides),
             yaml_file.relative_to(config_dir),
         )
+
+    if "_effort_order" not in ai:
+        ai["_effort_order"] = [DEFAULT_EFFORT]
+        ai["_effort_maps"] = {}
 
     if loaded_profiles or loaded_overrides:
         logger.info(
@@ -208,6 +300,59 @@ def get_request_role_override_map() -> dict[str, str] | None:
     return _request_role_override_map.get()
 
 
+# Per-request effort name. Blank clears. The stored value is stripped and
+# lowercased. Unknown names are not rejected here; resolution uses medium.
+_request_effort: ContextVar[str | None] = ContextVar(
+    "agentforge_request_effort",
+    default=None,
+)
+
+
+def set_request_effort(effort: str | None) -> None:
+    """Set the per-request effort for the current context. ``None`` clears.
+
+    Strips and lowercases. A blank string becomes ``None``. Does not raise
+    on an unknown name; profile resolution treats that as medium.
+    """
+    if effort is not None:
+        effort = effort.strip().lower() or None
+    _request_effort.set(effort)
+
+
+def get_request_effort() -> str | None:
+    """Return the current request-scoped effort, or ``None`` if unset."""
+    return _request_effort.get()
+
+
+def pack_effort_override(overrides: dict[str, Any], effort: str | None) -> None:
+    """Drop ``_effort``, then set it when *effort* is a non-empty string.
+
+    ``None`` and blank remove a client ``_effort``. ``worker_overrides`` starts
+    as a copy of the client overrides, so a null session column must not
+    forward that key to the worker.
+    """
+    overrides.pop("_effort", None)
+    if isinstance(effort, str):
+        text = effort.strip()
+        if text:
+            overrides["_effort"] = text
+
+
+def unpack_effort_override(overrides: dict[str, Any] | None) -> None:
+    """Pop ``_effort`` and set the request effort from it.
+
+    A missing dict, a missing key, or a non-string value clears the effort.
+    """
+    if not isinstance(overrides, dict):
+        set_request_effort(None)
+        return
+    value = overrides.pop("_effort", None)
+    if not isinstance(value, str):
+        set_request_effort(None)
+        return
+    set_request_effort(value)
+
+
 # Per-request chat session id. Set by the WS endpoint at the top of
 # ``_process_query`` (same place as the provider override). Read by the
 # cross-role tool dispatch (``saq_dispatch_tool``) so a tool dispatched to a
@@ -228,6 +373,42 @@ def set_request_session_id(session_id: str | None) -> None:
 def get_request_session_id() -> str | None:
     """Return the current request-scoped session id, or ``None`` if unset."""
     return _request_session_id.get()
+
+
+# Per-request working directory: the folder a CLI client started the session in
+# (``chat_sessions.workdir``). ``shell`` runs there when the model passes no
+# ``cwd``. Set next to the session id; crosses to a tools worker as a job kwarg.
+_request_workdir: ContextVar[str | None] = ContextVar("agentforge_request_workdir", default=None)
+
+
+def set_request_workdir(workdir: str | None) -> None:
+    """Set the per-request working directory for the current ContextVar scope (``None`` clears)."""
+    _request_workdir.set((workdir or "").strip() or None)
+
+
+def get_request_workdir() -> str | None:
+    """Return the current request-scoped working directory, or ``None`` if unset."""
+    return _request_workdir.get()
+
+
+# Tinker visual blocks only render in the WebUI. Clients that show plain text (af) get
+# the raw JSON, so the prompt contract is left out for them. Default on: unknown source = web.
+_TINKER_SOURCES = frozenset({"web"})
+_request_tinker: ContextVar[bool] = ContextVar("agentforge_request_tinker", default=True)
+
+
+def tinker_for_source(source: str | None) -> bool:
+    """True when the client behind ``source`` renders Tinker blocks (no source counts as web)."""
+    return not source or source in _TINKER_SOURCES
+
+
+def set_request_tinker(enabled: bool) -> None:
+    _request_tinker.set(bool(enabled))
+
+
+def request_tinker() -> bool:
+    """Whether this request's client renders Tinker blocks."""
+    return _request_tinker.get()
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +625,15 @@ class ConfigManager:
 
         path = Path(config_path) if config_path else Path("config.yaml")
         self._raw = load_merged_yaml(path)
+        ai_raw = self._raw.get("ai") or {}
+        order = ai_raw.get("_effort_order")
+        maps = ai_raw.get("_effort_maps") or {}
+        if isinstance(order, list) and order:
+            self._effort_order = tuple(str(name) for name in order)
+            self._effort_maps = maps if isinstance(maps, dict) else {}
+        else:
+            self._effort_order = (DEFAULT_EFFORT,)
+            self._effort_maps = {}
 
         # Per-external-app role overrides (framework-config.yaml top-level key).
         # Shape: {app_source: {provider: {role_or_tier: concrete_profile}}}.
@@ -527,7 +717,7 @@ class ConfigManager:
             len(self._provider_override_map),
         )
 
-    def _compute_active_map(self, provider: str) -> dict[str, str]:
+    def _compute_active_map(self, provider: str, effort: str | None = None) -> dict[str, str]:
         """Compute the effective tier->concrete map for *provider*.
 
         The Ollama submap is the base (it covers every capability tier); the
@@ -536,15 +726,38 @@ class ConfigManager:
         map falls back to the Ollama concrete — preserving the old behaviour
         where an unmapped abstract simply was an Ollama model.
 
+        When *provider* is ``ollama`` and *effort* names a non-default level
+        in ``_effort_maps``, that map replaces the Ollama submap. Any other
+        provider ignores *effort*. An unknown name stays on the medium path
+        and logs a warning (not an error).
+
         Used at startup (singleton) and at request time (per-session override
         without mutating singleton state).
         """
         raw_map = self._raw.get("ai", {}).get("provider_override_map") or {}
-        if not isinstance(raw_map, dict):
-            return {}
 
         def _as_str_map(v: object) -> dict[str, str]:
             return {str(k): str(val) for k, val in v.items()} if isinstance(v, dict) else {}
+
+        level: str | None = None
+        if isinstance(effort, str) and effort.strip():
+            try:
+                level = self.normalize_effort(effort)
+            except ValueError:
+                allowed = ", ".join(str(name) for name in self._effort_order)
+                logger.warning(
+                    "Unknown effort %r; using %s. Allowed: %s",
+                    effort.strip().lower(),
+                    DEFAULT_EFFORT,
+                    allowed,
+                )
+
+        mapping = self._effort_maps.get(level) if provider == "ollama" and level else None
+        if isinstance(mapping, dict):
+            return _as_str_map(mapping)
+
+        if not isinstance(raw_map, dict):
+            return {}
 
         merged = _as_str_map(raw_map.get("ollama"))
         if provider != "ollama":
@@ -736,7 +949,11 @@ class ConfigManager:
                     )
 
     def _build_profile_for_override(
-        self, name: str, override: str, role_map: dict[str, str] | None = None
+        self,
+        name: str,
+        override: str,
+        role_map: dict[str, str] | None = None,
+        effort: str | None = None,
     ) -> AIProfile:
         """Resolve and build an :class:`AIProfile` under a per-request override.
 
@@ -744,6 +961,9 @@ class ConfigManager:
         request-supplied override + map instead of the singleton's. Doesn't
         cache — each call returns a fresh object so the singleton's
         ``self._profiles`` cache stays untouched.
+
+        *effort* is applied inside :meth:`_compute_active_map` before the
+        role-map overlay, so an app role still wins over the effort map.
 
         If *override* has no submap entry for *name* (or for the parent it
         inherits from), the function still resolves successfully and returns
@@ -754,7 +974,7 @@ class ConfigManager:
         if name not in profiles_raw:
             available = ", ".join(profiles_raw)
             raise ValueError(f"Profile '{name}' not found. Available: {available}")
-        active_map = self._compute_active_map(override)
+        active_map = self._compute_active_map(override, effort)
         if role_map:
             # App-only role overrides win over the provider's global map.
             active_map = {**active_map, **role_map}
@@ -773,6 +993,39 @@ class ConfigManager:
         return AIProfile.from_dict(name, resolved, base)
 
     # -- public API ---------------------------------------------------------
+
+    def effort_levels(self) -> dict[str, Any]:
+        """Ordered effort levels and the tier map each one resolves to.
+
+        ``medium`` is not stored in ``effort_maps``. It is the live Ollama
+        ``provider_override_map`` from :meth:`_compute_active_map` with no
+        effort applied. Other levels are the maps loaded from ``ollama.yaml``.
+        Each returned map is a shallow copy. When ``efforts`` is absent there
+        is one level, ``medium``.
+        """
+        ollama_map = self._compute_active_map("ollama")
+        levels: list[dict[str, Any]] = []
+        for name in self._effort_order:
+            level_map = ollama_map if name == DEFAULT_EFFORT else self._effort_maps[name]
+            levels.append({"name": name, "map": dict(level_map)})
+        return {"default": DEFAULT_EFFORT, "levels": levels}
+
+    def normalize_effort(self, value: str | None) -> str | None:
+        """Return the canonical effort name, or ``None`` when *value* is blank.
+
+        Strips and lowercases *value*, then matches ``_effort_order``. An unknown
+        name raises ``ValueError`` listing the allowed names.
+        """
+        if value is None:
+            return None
+        text = value.strip().lower()
+        if not text:
+            return None
+        for name in self._effort_order:
+            if name.lower() == text:
+                return name
+        allowed = ", ".join(self._effort_order)
+        raise ValueError(f"Unknown effort {value!r}. Allowed: {allowed}")
 
     def get(self, dotpath: str, default: Any = None) -> Any:
         """Get a value by dot-notation path (e.g., ``ai.model``)."""
@@ -811,18 +1064,23 @@ class ConfigManager:
     def get_profile(self, name: str | None = None) -> AIProfile:
         """Return a named profile, or the default profile if *name* is ``None``.
 
-        Honours the per-request override set via :func:`set_request_provider_override`.
-        When the request override differs from the singleton's, the profile
-        is rebuilt on the fly without mutating the cached ``self._profiles``.
+        Honours the per-request provider override, role map, and effort.
+        Rebuilds when the request provider differs from the singleton, a role
+        map is set, or the request effort is a non-default level. The cache
+        stays untouched. An unknown effort name resolves as medium.
         """
         if name is None:
             name = self.get("ai.default_profile", "default")
         request_override = _request_provider_override.get()
         request_role_map = _request_role_override_map.get()
-        if (request_override and request_override != self._provider_override) or request_role_map:
-            # Rebuild on the fly under the request's provider + app role overrides.
+        effort = get_request_effort()
+        non_default_effort = bool(effort) and effort != DEFAULT_EFFORT
+        needs_rebuild = (
+            (request_override and request_override != self._provider_override) or request_role_map or non_default_effort
+        )
+        if needs_rebuild:
             override = request_override or self._provider_override or "ollama"
-            return self._build_profile_for_override(name, override, request_role_map)
+            return self._build_profile_for_override(name, override, request_role_map, effort)
         if name not in self._profiles:
             available = ", ".join(self._profiles)
             raise ValueError(f"Profile '{name}' not found. Available: {available}")

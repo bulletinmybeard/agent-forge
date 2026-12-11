@@ -124,7 +124,10 @@ class AuthSession(Base):
 
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
-    __table_args__ = (Index("ix_chat_sessions_parent", "parent_session_id"),)
+    __table_args__ = (
+        Index("ix_chat_sessions_parent", "parent_session_id"),
+        Index("ix_chat_sessions_workdir", "workdir"),
+    )
 
     id = Column(String(36), primary_key=True)  # UUIDv7 from client
     user_id = _owner_column()
@@ -142,6 +145,13 @@ class ChatSession(Base):
     # send their own value so the human sidebar can filter them out. Stamped at
     # creation, never mutated.
     source = Column(String(32), nullable=False, default="web")
+    # Folder and host a non-web client (af) started the session in. Write-once.
+    # The shell tool runs there by default; the sidebar groups CLI sessions by it.
+    workdir = Column(String(1024), nullable=True)
+    workdir_host = Column(String(255), nullable=True)
+    # Reasoning effort for this chat. Mutable; None clears it. Names are not
+    # checked here.
+    effort = Column(String(32), nullable=True)
     message_count = Column(Integer, nullable=False, default=0)
     # Cumulative token usage — updated after each model call
     prompt_tokens = Column(Integer, nullable=False, default=0)
@@ -169,6 +179,9 @@ class ChatSession(Base):
             "provider_override": self.provider_override,
             "source": self.source or "web",
             "parent_session_id": self.parent_session_id,
+            "workdir": self.workdir,
+            "workdir_host": self.workdir_host,
+            "effort": self.effort,
             "message_count": self.message_count,
             "prompt_tokens": self.prompt_tokens or 0,
             "completion_tokens": self.completion_tokens or 0,

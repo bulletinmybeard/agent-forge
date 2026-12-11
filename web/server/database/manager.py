@@ -462,6 +462,9 @@ class ChatDatabase:
         provider_override: str | None = None,
         source: str = "web",
         parent_session_id: str | None = None,
+        workdir: str | None = None,
+        workdir_host: str | None = None,
+        effort: str | None = None,
     ) -> ChatSession:
         """Create a new chat session.
 
@@ -475,6 +478,12 @@ class ChatDatabase:
 
         ``parent_session_id`` ties this call to a root task session. Write-once.
         The parent must already exist and must itself be a root. One level only.
+
+        ``workdir`` / ``workdir_host`` record where a non-web client started the
+        session. Write-once; values over the column size are dropped, not cut.
+
+        ``effort`` is stored stripped, or None. Names are not validated here.
+        Unlike the write-once fields, a later update may change or clear it.
         """
         session_id = (session_id or "").strip()
         if not session_id or len(session_id) > 36:
@@ -487,6 +496,11 @@ class ChatDatabase:
         title = (title or "New chat").strip() or "New chat"
         if len(title) > 255:
             title = title[:255]
+        workdir = (workdir or "").strip() or None
+        if workdir and len(workdir) > 1024:
+            workdir = None  # a cut path would name another folder
+        workdir_host = (workdir_host or "").strip()[:255] or None
+        effort = (effort or "").strip() or None
 
         owner = self._owner_id()
         with self.SessionLocal() as session:
@@ -509,6 +523,9 @@ class ChatDatabase:
                 provider_override=(provider_override.strip().lower() or None) if provider_override else None,
                 source=(source.strip().lower() or "web") if source else "web",
                 parent_session_id=parent_session_id,
+                workdir=workdir,
+                workdir_host=workdir_host if workdir else None,
+                effort=effort,
             )
             session.add(chat)
             try:
@@ -538,6 +555,8 @@ class ChatDatabase:
         offset: int = 0,
         sources: tuple[str, ...] | None = ("web",),
         parent_id: str | None = None,
+        workdir: str | None = None,
+        workdir_host: str | None = None,
     ) -> list[ChatSession]:
         """List sessions ordered by most recently created (stable ordering).
 
@@ -547,8 +566,13 @@ class ChatDatabase:
 
         Without ``parent_id``, only root sessions are returned. Pass a parent
         id to list the calls that belong to that task.
+
+        ``workdir`` / ``workdir_host`` keep only sessions started in that folder
+        (exact match).
         """
         parent_id = (parent_id or "").strip() or None
+        workdir = (workdir or "").strip() or None
+        workdir_host = (workdir_host or "").strip() or None
         with self.SessionLocal() as session:
             query = session.query(ChatSession)
             actor = self._actor()
@@ -556,6 +580,10 @@ class ChatDatabase:
                 query = query.filter(ChatSession.user_id == actor)
             if sources is not None:
                 query = query.filter(ChatSession.source.in_(sources))
+            if workdir:
+                query = query.filter(ChatSession.workdir == workdir)
+            if workdir_host:
+                query = query.filter(ChatSession.workdir_host == workdir_host)
             if parent_id:
                 query = query.filter(ChatSession.parent_session_id == parent_id)
             else:
@@ -580,11 +608,13 @@ class ChatDatabase:
             return [r[0] for r in rows]
 
     def update_session(self, session_id: str, **fields) -> ChatSession | None:
-        """Update session fields (title, profile, model, message_count).
+        """Update session fields (title, profile, model, message_count, effort).
 
         ``provider_override``, ``source``, and ``parent_session_id`` are
         write-once at session creation and are silently dropped here so callers
-        passing **session.to_dict() back can't clobber them.
+        passing **session.to_dict() back can't clobber them. ``effort`` is not
+        in that set: a passed value is stored, including None to clear it. A
+        missing key leaves the column alone.
         """
         for write_once in ("provider_override", "source", "parent_session_id"):
             if write_once in fields:

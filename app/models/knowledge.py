@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+# Built-in Notes types. Custom types are any slug of the same shape.
 VALID_CONTENT_TYPES = {
     "note",
     "reference",
@@ -11,7 +14,21 @@ VALID_CONTENT_TYPES = {
     "document",
     "cheatsheet",
     "snippet",
+    "meeting",
+    "journal",
+    "decision",
+    "question",
+    "incident",
+    "task",
 }
+
+_CONTENT_TYPE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+
+def _validate_content_type(value: str) -> str:
+    if len(value) > 64 or not _CONTENT_TYPE_RE.fullmatch(value):
+        raise ValueError("content_type must be a lowercase slug (letters, numbers, hyphens)")
+    return value
 
 
 def _normalize_tags(tags: list[str] | None) -> list[str] | None:
@@ -36,9 +53,7 @@ class CreateEntryRequest(BaseModel):
     @field_validator("content_type")
     @classmethod
     def validate_content_type(cls, v: str) -> str:
-        if v not in VALID_CONTENT_TYPES:
-            raise ValueError(f"content_type must be one of: {', '.join(sorted(VALID_CONTENT_TYPES))}")
-        return v
+        return _validate_content_type(v)
 
     @field_validator("tags", mode="before")
     @classmethod
@@ -61,9 +76,9 @@ class UpdateEntryRequest(BaseModel):
     @field_validator("content_type")
     @classmethod
     def validate_content_type(cls, v: str | None) -> str | None:
-        if v is not None and v not in VALID_CONTENT_TYPES:
-            raise ValueError(f"content_type must be one of: {', '.join(sorted(VALID_CONTENT_TYPES))}")
-        return v
+        if v is None:
+            return None
+        return _validate_content_type(v)
 
     @field_validator("tags", mode="before")
     @classmethod

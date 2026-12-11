@@ -15,7 +15,7 @@ Usage::
     registry = ToolRegistry()
     register_builtin_tools(registry)
 
-    agent = AgentLoop(client, registry, max_iterations=10)
+    agent = AgentLoop(client, registry)
     result = agent.run("What files are in /tmp and how large is each?")
     print(result.result)
 """
@@ -46,6 +46,7 @@ from agentforge.tools.shell import take_executed_shell_command
 from .client import AIClient, ChatResponse, add_model_used, profile_display_label
 from .config import get_config
 from .context import PipelineContext
+from .iterations import UNSET_CAP, UnsetCap, iteration_cap
 from .tools import ToolRegistry
 from .tools.registry import submit_with_context
 
@@ -361,7 +362,7 @@ class AgentLoop:
         system_prompt: str = DEFAULT_AGENT_SYSTEM_PROMPT,
         system_prompt_condensed: str | None = None,
         tools: list[str] | None = None,
-        max_iterations: int | None = 10,
+        max_iterations: int | None | UnsetCap = UNSET_CAP,
         deep_think: bool = False,
         temperature: float | None = None,
         verbose: bool = False,
@@ -369,6 +370,7 @@ class AgentLoop:
         iter_timeout: int | None = None,
         max_tool_output: int | None = None,
         max_tool_calls: int | None = None,
+        tool_call_nudge: int | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         stream_final: bool = False,
         read_only: bool = False,
@@ -379,8 +381,8 @@ class AgentLoop:
         self._system_prompt = system_prompt
         self._system_prompt_condensed = system_prompt_condensed
         self._tool_names = tools
-        # 0 or None: no round cap. The loop still stops when the model
-        # answers, the user cancels, or a stuck-loop guard fires.
+        if isinstance(max_iterations, UnsetCap):
+            max_iterations = iteration_cap("default")
         self._max_iterations = max_iterations if max_iterations and max_iterations > 0 else None
         self._deep_think = deep_think
         self._temperature = temperature
@@ -389,6 +391,8 @@ class AgentLoop:
         self._iter_timeout = iter_timeout or 600
         self._max_tool_output = max_tool_output or 16_000
         self._max_tool_calls = max_tool_calls if max_tool_calls and max_tool_calls > 0 else None
+        # One reminder to wrap up after this many tool calls; max_tool_calls is the hard stop.
+        self._tool_call_nudge = tool_call_nudge if tool_call_nudge and tool_call_nudge > 0 else None
         self._on_event = on_event or (lambda _kind, _data: None)
         self._stream_final = stream_final
         self._active_query = ""
@@ -1893,6 +1897,24 @@ class AgentLoop:
             # text turn (no tools). Thinking models often burn the budget on
             # tool_calls + empty content; without this we hit for/else salvage.
             over_tool_budget = self._max_tool_calls is not None and _tool_calls_used >= self._max_tool_calls
+            if (
+                self._tool_call_nudge is not None
+                and _tool_calls_used >= self._tool_call_nudge
+                and not over_tool_budget
+                and not getattr(ctx, "_tool_budget_nudge_sent", False)
+            ):
+                ctx._tool_budget_nudge_sent = True
+                logger.info("[Agent] %d tool calls on a small task — nudging to answer", _tool_calls_used)
+                ctx.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[System] This was routed as a small task and you have made {_tool_calls_used} "
+                            "tool calls. Answer now from what you have. Make another call only if the "
+                            "answer is impossible without it, and stay within what the user asked."
+                        ),
+                    }
+                )
             over_iter_budget = self._max_iterations is not None and i >= self._max_iterations
             if (over_tool_budget or over_iter_budget) and not ctx.result:
                 if over_tool_budget:

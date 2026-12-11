@@ -6,6 +6,29 @@
 # inside the container (see scripts/deploy-remote.sh). Env vars override matching
 # keys (e.g., QDRANT_HOST, SECRET_REDACTION_ENABLED).
 
+# Round caps. Merged over framework-config.yaml. 0 means no cap.
+# @research uses research.max_iterations. A custom agent that sets its own
+# max_iterations in custom_agents.yaml uses that value instead of custom_agent.
+iterations:
+  default: 0                 # AgentLoop() when the caller does not pass a cap
+  cli: 0                     # `agentforge` when --max-iterations is omitted
+  agent_step: 0              # AgentLoopStep when max_iterations is omitted
+  agent: 0                   # @agent
+  film: 0                    # @film
+  pipeline: 0                # @pipeline
+  search: 0                  # @search
+  logs: 0                    # @logs
+  sql: 0                     # @sql
+  review: 0                  # each @review specialist
+  build_plan: 0              # @plan drafting loop
+  build_task: 0              # one @build task
+  film_recommend: 0          # film_recommend_ai inner loop
+  connector: 0               # a connected-account agent
+  custom_agent: 0            # custom agent that omits max_iterations
+
+research:
+  max_iterations: 0          # per sub-agent. 0 means no cap
+
 ollama:
   host: "http://localhost:11434"
   # Which profile handles which pipeline step (profiles are defined in
@@ -180,6 +203,13 @@ refinement:
 prompt_refinement:
   enabled: false               # true = refine the opening prompt before it runs
   profile: "input-refiner"     # LLM profile used for the rewrite (framework-config.yaml)
+
+# Tinker Lab components in chat answers (```tinker fences).
+# false does not inject the component instructions. Answers stay markdown
+# (tables, lists, code fences), as before. Restart to pick this up.
+# Env: TINKER_ENABLED
+tinker:
+  enabled: true
 
 memory:
   enabled: true

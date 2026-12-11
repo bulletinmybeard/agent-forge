@@ -256,6 +256,7 @@ async def _saq_tool_apply(
     timeout: float = _SAQ_TOOL_TIMEOUT,
     allowed_tools: list[str] | None = None,
     user_id: str | None = None,
+    workdir: str | None = None,
 ) -> str | dict:
     """Enqueue a tool call on the role's tools queue and await its result."""
     from saq.job import Job
@@ -276,6 +277,8 @@ async def _saq_tool_apply(
         kwargs["allowed_tools"] = allowed_tools
     if user_id:
         kwargs["user_id"] = user_id
+    if workdir:
+        kwargs["workdir"] = workdir
     job = Job(
         function="execute_tool_saq",
         kwargs=kwargs,
@@ -300,9 +303,10 @@ def saq_dispatch_tool(
     current worker's role.
     """
     args_json = json.dumps(args, default=str)
-    from agentforge.config import get_request_session_id
+    from agentforge.config import get_request_session_id, get_request_workdir
 
     session_id = get_request_session_id()
+    workdir = get_request_workdir()
     user_id = current_user_id()
     knowledge_collection = None
     try:
@@ -328,6 +332,7 @@ def saq_dispatch_tool(
                 timeout=timeout,
                 allowed_tools=allowed_tools,
                 user_id=user_id,
+                workdir=workdir,
             )
         )
     except Exception as exc:
