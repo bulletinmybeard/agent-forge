@@ -138,7 +138,11 @@ def _relax_model_json(text: str) -> str:
     previous = None
     while previous != relaxed:
         previous = relaxed
-        relaxed = _TRAILING_COMMA_RE.sub(r"\1", relaxed)
+        relaxed = re.sub(
+            r'("(?:\\.|[^"\\])*")|,(\s*[}\]])',
+            lambda match: match.group(1) if match.group(1) is not None else match.group(2),
+            relaxed,
+        )
     return relaxed
 
 
