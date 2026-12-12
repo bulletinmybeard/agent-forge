@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-12
+
 ### Changed
 
 - **Iteration caps.** Agent-loop round caps are read from `iterations:` (`framework-config.yaml`, overridden by `config.yaml`). `0` or a missing key means no cap. Every built-in cap is `0`, including `@search`, `@plan`, `@build`, `@review`, `@logs`, `@sql`, `@research` (`research.max_iterations`), connector agents, and the custom-agent fallback. `custom_agents.yaml` sets each agent's `max_iterations` to `0`. `@build` progress events still report the task count

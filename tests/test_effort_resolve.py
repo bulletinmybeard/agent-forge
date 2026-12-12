@@ -59,9 +59,7 @@ def _layout(tmp: Path) -> None:
     (providers / "ollama.yaml").write_text(_OLLAMA, encoding="utf-8")
 
 
-def test_request_effort_resolves_profiles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_request_effort_resolves_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENTFORGE_PROVIDER", raising=False)
     _layout(tmp_path)
     cfg = ConfigManager(tmp_path / "config.yaml")

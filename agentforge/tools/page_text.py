@@ -79,11 +79,7 @@ def focus_page(text: str, query: str) -> str:
     parts = [part for part in _HEADING_SPLIT.split(text) if part.strip()]
     if len(parts) <= 1:
         return text
-    kept = [
-        part.strip()
-        for part in parts
-        if needle in part.lower() or any(term in part.lower() for term in terms)
-    ]
+    kept = [part.strip() for part in parts if needle in part.lower() or any(term in part.lower() for term in terms)]
     if not kept:
         return text
     return "\n\n".join(kept)

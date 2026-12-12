@@ -99,10 +99,7 @@ def test_sidecar_formatter_uses_article_html():
 
 
 def test_sidecar_formatter_focuses_on_query():
-    html = (
-        "<article><h1>Shop</h1><p>About the shop.</p>"
-        "<h2>Price</h2><p>EUR 12 per box.</p></article>"
-    )
+    html = "<article><h1>Shop</h1><p>About the shop.</p><h2>Price</h2><p>EUR 12 per box.</p></article>"
     rendered = _format_sidecar_response(
         "https://example.com/p",
         {"html": html, "content": ""},

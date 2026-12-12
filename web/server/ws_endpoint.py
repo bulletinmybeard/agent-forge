@@ -8405,7 +8405,9 @@ async def _run_log_analysis(
         # --- Run agent in thread ------------------------------------------
         from agentforge.context import PipelineContext
 
-        conversation_history = conversation_history or [{"role": "system", "content": _with_tinker(_LOG_ANALYSIS_SYSTEM_PROMPT)}]
+        conversation_history = conversation_history or [
+            {"role": "system", "content": _with_tinker(_LOG_ANALYSIS_SYSTEM_PROMPT)}
+        ]
         conversation_history.append({"role": "user", "content": query})
         # Inject uploaded attachments onto the user turn (worker mode — see _run_web_search).
         conversation_history = _inject_attachments(agent_client, conversation_history, overrides)
@@ -12444,9 +12446,7 @@ def _research_settings() -> dict:
         min_agents = max_agents
     return {
         "max_workers": _pos("max_workers"),
-        "max_iterations": (
-            parse_iteration_cap(raw.get("max_iterations")) if "max_iterations" in raw else None
-        ),
+        "max_iterations": (parse_iteration_cap(raw.get("max_iterations")) if "max_iterations" in raw else None),
         "max_tool_calls": _pos("max_tool_calls"),
         "max_tool_output": _pos("max_tool_output"),
         "max_tokens": _pos("max_tokens"),

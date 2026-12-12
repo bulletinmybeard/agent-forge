@@ -14,7 +14,9 @@ def test_take_query_effort_pops_known_and_blank(monkeypatch):
     from agentforge.config import get_config
 
     cfg = get_config()
-    monkeypatch.setattr(cfg, "normalize_effort", lambda value: None if not (value or "").strip() else value.strip().lower())
+    monkeypatch.setattr(
+        cfg, "normalize_effort", lambda value: None if not (value or "").strip() else value.strip().lower()
+    )
     overrides = {"effort": "  High ", "source": "web"}
     assert take_query_effort(overrides) == (True, "high", None)
     assert "effort" not in overrides
