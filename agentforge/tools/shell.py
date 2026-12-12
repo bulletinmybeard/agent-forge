@@ -662,6 +662,9 @@ def _bare_cat_path(command: str) -> str | None:
     Anything with a pipe, redirect, ``&&``, or a second operand stays a shell
     command. ``cat file | head`` and ``cat > out`` are not file reads.
     """
+    # Leave shell operators and expansion syntax to the shell, even when quoted.
+    if any(char in command for char in "|&;<>()$`*?[{}\n\r"):
+        return None
     try:
         parts = shlex.split(command, posix=True)
     except ValueError:
