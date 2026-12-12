@@ -616,7 +616,7 @@ class ChatDatabase:
         in that set: a passed value is stored, including None to clear it. A
         missing key leaves the column alone.
         """
-        for write_once in ("provider_override", "source", "parent_session_id"):
+        for write_once in ("provider_override", "source", "parent_session_id", "workdir", "workdir_host"):
             if write_once in fields:
                 logger.debug(
                     "update_session: dropping %s (write-once at create_session)",
