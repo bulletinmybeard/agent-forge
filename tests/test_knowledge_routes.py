@@ -74,7 +74,7 @@ class TestCreateEntry:
     def test_invalid_content_type_returns_422(self, client):
         response = client.post(
             "/knowledge/entries",
-            json={"title": "Test", "content": "x", "content_type": "invalid"},
+            json={"title": "Test", "content": "x", "content_type": "Not A Slug"},
         )
         assert response.status_code == 422
 

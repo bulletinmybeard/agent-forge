@@ -27,7 +27,7 @@ def test_cat_of_one_file_returns_the_whole_file(tmp_path):
     assert "alpha" in output
     assert "beta" in output
     assert "1 │" in output
-    assert "Do not cat, head, or tail it again." in output
+    assert "otherwise do not read the file again." in output
 
 
 def test_cat_uses_the_shell_cwd(tmp_path):

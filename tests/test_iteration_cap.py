@@ -1,9 +1,12 @@
 """Round caps come from the iterations: block, not from code."""
 
 from types import SimpleNamespace
+from typing import cast
 
 from agentforge.agent import AgentLoop
+from agentforge.client import AIClient
 from agentforge.iterations import configured_cap, iteration_cap, parse_iteration_cap
+from agentforge.tools import ToolRegistry
 from web.server import ws_endpoint
 
 
@@ -53,9 +56,11 @@ def test_configured_cap_uses_the_agent_value_then_the_fallback(monkeypatch):
 
 def test_agent_loop_uses_the_configured_default_unless_passed(monkeypatch):
     monkeypatch.setattr("agentforge.agent.iteration_cap", lambda key: 4)
-    omitted = AgentLoop(client=SimpleNamespace(), registry=SimpleNamespace())
-    explicit = AgentLoop(client=SimpleNamespace(), registry=SimpleNamespace(), max_iterations=3)
-    opened = AgentLoop(client=SimpleNamespace(), registry=SimpleNamespace(), max_iterations=0)
+    client = cast(AIClient, SimpleNamespace())
+    registry = cast(ToolRegistry, SimpleNamespace())
+    omitted = AgentLoop(client=client, registry=registry)
+    explicit = AgentLoop(client=client, registry=registry, max_iterations=3)
+    opened = AgentLoop(client=client, registry=registry, max_iterations=0)
     assert omitted._max_iterations == 4
     assert explicit._max_iterations == 3
     assert opened._max_iterations is None

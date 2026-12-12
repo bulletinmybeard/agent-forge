@@ -696,6 +696,12 @@ def _validate_command(command: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+_CAT_READ_FILE_FOOTNOTE = (
+    "\n\n[read_file] If this output is truncated, read the remaining lines with read_file "
+    "using offset/limit; otherwise do not read the file again."
+)
+
+
 @tool(
     hint=(
         "Use this tool to run LOCAL shell commands — package managers (npm, pip, "
@@ -794,7 +800,7 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
         text = read_file(str(path))
         if text.startswith("Error"):
             return text
-        return text + "\n\n[read_file] If this output is truncated, read the remaining lines with read_file using offset/limit; otherwise do not read the file again."
+        return text + _CAT_READ_FILE_FOOTNOTE
 
     # Resolve timeout
     if timeout <= 0:
