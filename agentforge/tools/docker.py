@@ -177,7 +177,7 @@ def _cidr(value: str) -> str | None:
 
 def _compose_target(path: str, file: str = "") -> tuple[str, str] | str:
     """Return ``(cwd, compose file)`` or an error string."""
-    raw = os.path.expanduser(str(path or "").strip() or ".")
+    raw = os.path.abspath(os.path.expanduser(str(path or "").strip() or "."))
     if os.path.isfile(raw):
         folder = os.path.dirname(raw) or "."
         return folder, raw
