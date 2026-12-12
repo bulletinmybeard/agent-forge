@@ -204,8 +204,9 @@ class CommandGuard:
         keep the first session's model.
         """
         key = _guard_client_key()
-        if self._client is not None and self._client_key == key:
-            return self._client
+        cached = getattr(self, "_cached_client", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
         shared = get_config().get_profile("fast")
         guard_profile = dataclasses.replace(
             shared,
@@ -213,9 +214,9 @@ class CommandGuard:
             temperature=0.0,
             model=self._model_override or shared.model,
         )
-        self._client = AIClient(profile=guard_profile)
-        self._client_key = key
-        return self._client
+        client = AIClient(profile=guard_profile)
+        self._cached_client = (key, client)
+        return client
 
     def classify(self, command: str) -> str:
         """Classify a command as DESTRUCTIVE, SUDO, or SAFE.
