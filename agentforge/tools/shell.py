@@ -791,7 +791,7 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
         text = read_file(str(path))
         if text.startswith("Error"):
             return text
-        return text + "\n\n[read_file] Full file above. Do not cat, head, or tail it again."
+        return text + "\n\n[read_file] If this output is truncated, read the remaining lines with read_file using offset/limit; otherwise do not read the file again."
 
     # Resolve timeout
     if timeout <= 0:
