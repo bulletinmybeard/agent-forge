@@ -27,6 +27,12 @@ def test_docker_reads_allowed():
     assert _ssh("docker compose -f docker-compose.ally.yml ps") is True
 
 
+def test_docker_write_tools_blocked():
+    assert is_read_only_safe("docker_stop", {"container": "gitlab"}) is False
+    assert is_read_only_safe("docker_network_create", {"name": "lab"}) is False
+    assert is_read_only_safe("docker_compose_down", {"path": "."}) is False
+
+
 def test_docker_writes_blocked():
     # The exact activation commands from the failed/read-only runs.
     assert _ssh("docker build --no-cache -t converta-mcp:latest .") is False
