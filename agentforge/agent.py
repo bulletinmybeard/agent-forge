@@ -263,6 +263,24 @@ def _best_answer_from_iterations(
     return max(pool, key=len)
 
 
+_SINGLE_SHELL_NUDGE_AT = (3, 8)
+
+
+def _single_shell_batch_nudge(streak: int) -> str | None:
+    """Tell the model to stop sending one shell per turn.
+
+    Fired twice per streak. A batched turn or a non-shell tool resets it.
+    """
+    if streak not in _SINGLE_SHELL_NUDGE_AT:
+        return None
+    return (
+        "[System] The last several turns were one shell call each. "
+        "Send every check that does not depend on a result you still need "
+        "in this response: several tool calls, or one shell command joined with &&. "
+        "Read a file once with read_file. Do not cat, head, or tail it."
+    )
+
+
 def _coerce_final_text(
     content: str | None,
     thinking: str | None,
@@ -987,6 +1005,7 @@ class AgentLoop:
         _error_messages: list[str] = []  # accumulated error messages
         _search_escalation_fired = False  # only fire once per run
         _tool_calls_used = 0
+        _single_shell_streak = 0
 
         i = 0
         while True:
@@ -1776,6 +1795,17 @@ class AgentLoop:
                     }
                 )
                 # Give the model one more chance to produce a final answer.
+
+            only_shell = n_calls == 1 and response.tool_calls[0].get("name") == "shell"
+            _single_shell_streak = _single_shell_streak + 1 if only_shell else 0
+            batch_nudge = None if _iter_stuck else _single_shell_batch_nudge(_single_shell_streak)
+            if batch_nudge:
+                logger.info(
+                    "[Agent] Single-shell streak %d at iteration %d — asking for a batch",
+                    _single_shell_streak,
+                    i,
+                )
+                ctx.messages.append({"role": "user", "content": batch_nudge})
 
             # --- Search escalation: track consecutive error iterations ---
             # An iteration "errored" if every tool result is an error

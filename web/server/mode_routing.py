@@ -351,12 +351,13 @@ def strip_mode_prefix(query: str) -> tuple[str, str | None]:
     return query, None
 
 
-# Dedicated clients that always mean one custom agent. The email app tags
-# the session ``source=afemail`` but the installed build does not put
-# ``@afemail`` on the question, so the generic agent runs and mail tools
-# are rejected.
+# Clients that skip classification and start in one mode. A different
+# leading @ still wins (see pinned_client_mode).
+# afemail: the mail app does not put @afemail on the question.
+# cli: af. Bare prompts are @agent.
 _CLIENT_SOURCE_MODES: dict[str, str] = {
     "afemail": "custom:afemail",
+    "cli": "agent",
 }
 
 

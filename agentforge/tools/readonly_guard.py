@@ -37,6 +37,13 @@ MUTATING_TOOLS = frozenset(
         "remove_file",
         "apply_patch",
         "edit_file",
+        "docker_start",
+        "docker_stop",
+        "docker_restart",
+        "docker_network_create",
+        "docker_network_rm",
+        "docker_compose_up",
+        "docker_compose_down",
     }
 )
 

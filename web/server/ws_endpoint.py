@@ -47,11 +47,18 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from agentforge.client import AIClient
 from agentforge.config import (
     get_config,
+    pack_effort_override,
+    request_tinker,
+    set_request_effort,
     set_request_provider_override,
     set_request_role_override_map,
     set_request_session_id,
+    set_request_tinker,
+    set_request_workdir,
+    tinker_for_source,
 )
 from agentforge.connectors._account import account_slug, label_slug
+from agentforge.iterations import configured_cap, iteration_cap, parse_iteration_cap
 from agentforge.tools.registry import submit_with_context
 from agentforge.tools.search_providers import describe_search_route
 from agentforge.tools.system import context_for_shell, publish_host_context
@@ -71,6 +78,8 @@ from .identity import current_user_id as _current_user_id
 from .mode_routing import CONNECTOR_ALIASES as _CONNECTOR_ALIASES
 from .mode_routing import STICKY_MODES as _STICKY_MODES
 from .mode_routing import instruction_for_routing as _instruction_for_routing
+from .mode_routing import is_how_to_question as _is_how_to_question
+from .mode_routing import is_inline_generation as _is_inline_generation
 from .mode_routing import is_supplied_text_transform as _is_supplied_text_transform
 from .mode_routing import markdown_path_links as _markdown_path_links
 from .mode_routing import pinned_client_mode as _pinned_client_mode
@@ -100,6 +109,27 @@ _PROMPTS_DIR = Path(_af_pkg.__file__).resolve().parent / "prompts"
 def _load_prompt(name: str) -> str:
     """Load a prompt from the framework prompts directory."""
     return (_PROMPTS_DIR / f"{name}.md").read_text()
+
+
+_TINKER_BLOCK = _load_prompt("tinker")
+
+
+def _with_tinker(prompt: str) -> str:
+    """Append the visual-block contract.
+
+    Call this after ``str.format``. The contract contains braces, and
+    ``format`` would treat them as placeholders. ``tinker.enabled: false``
+    in config.yaml, or a client that can't render the blocks (af), leaves the
+    prompt unchanged.
+    """
+    from app.config import settings
+
+    if not settings.tinker.enabled or not request_tinker():
+        return prompt
+    block = _TINKER_BLOCK.strip()
+    if not prompt or not block:
+        return prompt
+    return f"{prompt.rstrip()}\n\n{block}\n"
 
 
 def _strip_wrapping_fence(text: str) -> str:
@@ -553,6 +583,28 @@ def get_db() -> ChatDatabase:
     return _db
 
 
+def apply_session_effort(effort: str | None) -> None:
+    """Set this turn's request effort. ``None`` clears it."""
+    set_request_effort(effort)
+
+
+def take_query_effort(overrides: dict | None) -> tuple[bool, str | None, str | None]:
+    """Pop ``overrides['effort']``.
+
+    Returns ``(present, value, error)``. ``present`` is false when the key
+    was absent. ``value`` is the canonical name, or ``None`` to clear.
+    ``error`` is set when the name is not a known level.
+    """
+    if not isinstance(overrides, dict) or "effort" not in overrides:
+        return False, None, None
+    raw = overrides.pop("effort")
+    try:
+        value = get_config().normalize_effort(raw if isinstance(raw, str) else None)
+    except ValueError as exc:
+        return True, None, str(exc)
+    return True, value, None
+
+
 class SearchRuntime:
     """Holds shared objects for BOTH the search pipeline AND the agent loop.
 
@@ -642,6 +694,12 @@ class SearchRuntime:
             len(self.skills_by_id),
         )
 
+    def tools_for_profile(self, name: str) -> list[str]:
+        """Tool names for a profile. ``agent`` is every tool registered right now."""
+        if name == "agent" and self.registry is not None:
+            return self.registry.list_tools()
+        return list(self.agent_profiles.get(name) or [])
+
     def _init_agent_tools(self) -> None:
         """Initialise framework's ToolRegistry and ProfileRouter."""
         try:
@@ -694,6 +752,7 @@ class SearchRuntime:
                 "image_resize",  # ImageMagick — resize by dimensions/%
                 "image_optimize",  # ImageMagick — web-ready compression
                 "image_metadata",  # ImageMagick — EXIF + properties
+                "image_analyze",  # vision profile — describe/read a local image path
                 "generate_icons",  # ImageMagick — favicon/app icon set from source image
                 # media — audio
                 "ardour_extract_ranges",  # Ardour DAW range marker extraction
@@ -772,13 +831,13 @@ class SearchRuntime:
             # tool calls. Same shell-exclusion rationale as _pipeline.
             _browser = [t for t in _full if t != "shell"]
             self.agent_profiles = {
-                "fast": _base,  # 28 tools — quick tasks
-                "default": _base,  # 28 tools — general tasks
-                "agent": _agent_tools,  # 49 tools — multi-step tasks
-                "thinker": _agent_tools,  # 49 tools — complex analysis
-                "vision": _base,  # 28 tools — image analysis
-                "pipeline": _pipeline,  # 52 tools — structured (no shell) + file_info + git_show + execute_sql + cache + RAG
-                "browser": _browser,  # agent set minus shell (browser-extension runs)
+                "fast": _base,  # quick tasks
+                "default": _base,  # general tasks
+                "agent": _agent_tools,  # runs ignore this; tools_for_profile returns the live registry
+                "thinker": list(_agent_tools),  # curated subset
+                "vision": _base,  # image analysis
+                "pipeline": _pipeline,  # structured (no shell) + file_info + execute_sql + cache + RAG
+                "browser": _browser,  # curated set minus shell
             }
 
             # ── Register search_knowledge_base ────────────────────────────
@@ -1097,7 +1156,7 @@ class SearchRuntime:
                     "description": agent_cfg.get("description", agent_id),
                     "profile": agent_cfg.get("profile", "agent"),
                     "tools": agent_cfg.get("tools", []),
-                    "max_iterations": int(agent_cfg.get("max_iterations", 10)),
+                    "max_iterations": configured_cap(agent_cfg, "custom_agent"),
                     "iter_timeout": int(agent_cfg.get("iter_timeout", 600)),
                     "no_history": bool(agent_cfg.get("no_history", False)),
                     "aliases": agent_cfg.get("aliases", [f"@{agent_id}"]),
@@ -1805,7 +1864,8 @@ _AGENT_PATTERNS = [
     r"\bexecute\b",
     r"\bssh\b",
     r"\bdocker\s+(ps|logs|exec|run|stop|start|restart)\b",
-    r"\bgit\s+(status|log|diff|show|branch|checkout|pull|push|stash|commit|add|reset)\b",
+    r"\bgit\s+(status|log|diff|show|checkout|pull|push|stash|commit|add|reset)\b",
+    r"\bgit\s+branch\b(?!\s+names?\b)",
     # File operations
     r"\bzip\b.*\b(folder|directory|file|into)\b",
     r"\bcopy\b.*\bto\b",
@@ -2507,6 +2567,14 @@ def _classify_mode_heuristic(
         logger.info("Mode classifier: chat (text already in the message)")
         return ("chat", "high")
 
+    if _is_inline_generation(query):
+        logger.info("Mode classifier: chat (wording from text already in the message)")
+        return ("chat", "high")
+
+    if _is_how_to_question(query):
+        logger.info("Mode classifier: chat (how-to question, medium)")
+        return ("chat", "medium")
+
     # Regexes see the instruction only. A blank line starts the pasted
     # note, list, or log, and words in that paste are not a mode request.
     instruction_lower = _instruction_for_routing(query).lower()
@@ -2746,7 +2814,7 @@ async def _classify_mode(
             final_mode = forced_mode
             return forced_mode
 
-        if _is_supplied_text_transform(query):
+        if _is_supplied_text_transform(query) or _is_inline_generation(query):
             logger.info("Mode classifier: chat (text already in the message)")
             layer = _ca.LAYER_HEURISTIC_PATTERN
             heuristic_mode = "chat"
@@ -3375,17 +3443,20 @@ _CHARS_PER_TOKEN = 4
 _MAX_HISTORY_TOKENS = 3000
 _MAX_HISTORY_TURNS = 10
 
-# Hard ceiling on a single LLM pipeline call (search + refine / chat).
-# Ollama clients have their own 600s request timeout, but that only fires
-# per-call.  This wraps the entire runner operation so a hung model cannot
-# hold the WebSocket open forever.  300s is intentionally below 600s so the
-# asyncio.TimeoutError fires first and produces a clear client-side message
-# rather than an opaque Ollama connection error.
+# Hard ceiling on one runner call (agent loop, search, chat, …).
+# Ollama's own request timeout is also 600s and only covers a single model
+# call. This wraps the whole runner so a long tool loop cannot hold the
+# socket open forever. The TimeoutError carries the client text: a bare
+# TimeoutError stringifies to "" and the CLI then draws an empty error box.
 _PIPELINE_TIMEOUT = 600
 
 # Poll interval for _cancellable_wait — how often we check the cancel event.
 # 300ms is a good trade-off: fast enough to feel instant, cheap on CPU.
 _CANCEL_POLL_INTERVAL = 0.3
+
+
+def _pipeline_timeout_message(seconds: float) -> str:
+    return f"Request timed out after {int(seconds)}s."
 
 
 async def _cancellable_wait(
@@ -3407,6 +3478,10 @@ async def _cancellable_wait(
     (``cancel_event.is_set()``) will terminate it at the next iteration
     boundary.
 
+    On timeout the cancel event is set before raising, so that same check
+    stops the thread instead of letting it start another tool call. The
+    TimeoutError's message is what clients display.
+
     Falls back to normal ``await`` when *cancel_event* is ``None``.
     """
     task = asyncio.ensure_future(coro_or_future)
@@ -3414,7 +3489,10 @@ async def _cancellable_wait(
     if cancel_event is None:
         # No cancel support — just respect the timeout
         if timeout is not None:
-            return await asyncio.wait_for(task, timeout=timeout)
+            try:
+                return await asyncio.wait_for(task, timeout=timeout)
+            except asyncio.TimeoutError:
+                raise asyncio.TimeoutError(_pipeline_timeout_message(timeout)) from None
         return await task
 
     deadline = (asyncio.get_event_loop().time() + timeout) if timeout else None
@@ -3424,8 +3502,11 @@ async def _cancellable_wait(
             task.cancel()  # best-effort cancel of the inner task
             raise asyncio.CancelledError()
         if deadline and asyncio.get_event_loop().time() >= deadline:
+            # Set before cancel: to_thread ignores task.cancel(), and the
+            # agent loop only stops when this event is set.
+            cancel_event.set()
             task.cancel()
-            raise asyncio.TimeoutError()
+            raise asyncio.TimeoutError(_pipeline_timeout_message(timeout or 0))
         # Sleep briefly then re-check
         await asyncio.sleep(_CANCEL_POLL_INTERVAL)
 
@@ -4922,15 +5003,20 @@ async def websocket_chat(
         # runs as its own task — the contextvar value is task-scoped.
         _session_provider: str | None = None
         _session_source: str | None = None
+        _session_workdir: str | None = None
+        _session_effort: str | None = None
         if session_id:
             try:
                 _sess_row = db.get_session(session_id)
                 if _sess_row is not None:
                     _session_provider = _sess_row.provider_override
                     _session_source = getattr(_sess_row, "source", None)
+                    _session_workdir = getattr(_sess_row, "workdir", None)
+                    _session_effort = getattr(_sess_row, "effort", None)
             except Exception as exc:
                 logger.debug("Could not read session provider_override: %s", exc)
         set_request_provider_override(_session_provider)
+        apply_session_effort(_session_effort)
         # Notes app sessions search kb_note_entries; KB SPA sessions use the default collection.
         _knowledge_collection = collection_for_session_source(_session_source)
         if _knowledge_collection is None:
@@ -4940,6 +5026,8 @@ async def websocket_chat(
         # Carry the session id so a tool dispatched to a worker can prompt the
         # user (e.g., for a sudo password) back through this session's WS.
         set_request_session_id(session_id)
+        set_request_workdir(_session_workdir)
+        set_request_tinker(tinker_for_source(_session_source or (overrides or {}).get("source")))
 
         # Per-external-app role overrides (app_provider_role_mapping in
         # framework-config.yaml), keyed by the session source tag (e.g., "felix").
@@ -5283,6 +5371,11 @@ async def websocket_chat(
             # payload; the worker re-applies it via set_request_provider_override.
             if _session_provider:
                 worker_overrides["_provider_override"] = _session_provider
+            # Packed even when the provider override is unset. Null or blank drops a client _effort.
+            pack_effort_override(worker_overrides, _session_effort)
+            if _session_workdir:
+                worker_overrides["_session_workdir"] = _session_workdir
+            worker_overrides["_tinker"] = request_tinker()
             if _knowledge_collection:
                 worker_overrides["_knowledge_collection"] = _knowledge_collection
             # Same cross-process bridge for per-app role overrides
@@ -5506,6 +5599,13 @@ async def websocket_chat(
                 if not text and not attachments:
                     continue
 
+                effort_set, effort_value, effort_error = take_query_effort(
+                    overrides if isinstance(overrides, dict) else None
+                )
+                if effort_error:
+                    await ws.send_json(protocol.agent_error(effort_error))
+                    continue
+
                 # Create session on first query if we don't have one yet
                 if not session_id:
                     new_id = data.get("session_id") or uuid.uuid4().hex
@@ -5525,6 +5625,12 @@ async def websocket_chat(
                         connect_parent=_connect_parent,
                         overrides=overrides if isinstance(overrides, dict) else None,
                     )
+                    # af sends the folder it runs in. The WebUI has no folder, so a
+                    # web session never stores one.
+                    initial_workdir = initial_host = None
+                    if initial_source != "web" and isinstance(overrides, dict):
+                        initial_workdir = str(overrides.get("workdir") or "") or None
+                        initial_host = str(overrides.get("workdir_host") or "") or None
                     try:
                         db.create_session(
                             new_id,
@@ -5532,6 +5638,9 @@ async def websocket_chat(
                             provider_override=initial_provider,
                             source=initial_source,
                             parent_session_id=initial_parent,
+                            workdir=initial_workdir,
+                            workdir_host=initial_host,
+                            effort=effort_value if effort_set else None,
                         )
                     except ValueError as exc:
                         detail = str(exc)
@@ -5563,6 +5672,8 @@ async def websocket_chat(
 
                     state.active_ws[session_id] = ws
                     broker.session_id = session_id
+                elif effort_set:
+                    db.update_session(session_id, effort=effort_value)
 
                 await _process_query(text, attachments, overrides)
 
@@ -6023,6 +6134,7 @@ async def _run_chat(
         # producer thread that pushes tokens into a queue, then consume
         # them on the async event loop, forwarding each to the client.
         answer_parts: list[str] = []
+        thinking_parts: list[str] = []
         token_q: _queue.Queue[str | None] = _queue.Queue()
         _chat_prompt_tokens = 0
         _chat_completion_tokens = 0
@@ -6041,6 +6153,9 @@ async def _run_chat(
                     token = chunk.get("content", "")
                     if token:
                         token_q.put(token)
+                    thought = chunk.get("thinking") or ""
+                    if thought:
+                        thinking_parts.append(thought)
                     # Capture token counts from the final chunk (done=True).
                     # Shape varies per provider:
                     #   Ollama raw     → ChatResponse with prompt_eval_count / eval_count
@@ -6096,6 +6211,10 @@ async def _run_chat(
                     )
 
         answer = "".join(answer_parts).strip()
+        # A thinking model can spend num_predict on message.thinking and
+        # leave content empty. Show that text rather than "(no response)".
+        if not answer:
+            answer = "".join(thinking_parts).strip()
 
         # Signal streaming complete, then send the full persisted result.
         # result.done is a no-op on the client when no chunks arrived.
@@ -7931,6 +8050,7 @@ async def _run_web_search(
         web_search_prompt = _inject_user_context(_build_web_search_system_prompt(), rt)
         # Inject skill instructions
         web_search_prompt = _inject_skills(web_search_prompt, overrides, condensed=False)
+        web_search_prompt = _with_tinker(web_search_prompt)
         agent_client = AIClient(profile=profile, session_overrides=overrides)
 
         _agent_event = _make_agent_event_callback(send_sync, db, session_id, total_start)
@@ -7940,7 +8060,7 @@ async def _run_web_search(
             rt.registry,
             system_prompt=web_search_prompt,
             tools=_WEB_SEARCH_TOOLS,
-            max_iterations=8,
+            max_iterations=iteration_cap("search"),
             verbose=False,
             cancel_event=cancel_event,
             on_event=_agent_event,
@@ -8131,6 +8251,7 @@ async def _run_web_search(
 # Log analysis execution (@logs / @log — diagnose errors, explain log messages)
 # ---------------------------------------------------------------------------
 
+# Tinker is added per request (it depends on the client), not here at import.
 _LOG_ANALYSIS_SYSTEM_PROMPT = _load_prompt("logs")
 
 _LOG_ANALYSIS_TOOLS = [
@@ -8241,7 +8362,7 @@ async def _run_log_analysis(
 
         _agent_event = _make_agent_event_callback(send_sync, db, session_id, total_start)
 
-        log_prompt = _inject_user_context(_LOG_ANALYSIS_SYSTEM_PROMPT, rt)
+        log_prompt = _with_tinker(_inject_user_context(_LOG_ANALYSIS_SYSTEM_PROMPT, rt))
         log_prompt = _inject_skills(log_prompt, overrides, condensed=False)
 
         agent = AgentLoop(
@@ -8249,7 +8370,7 @@ async def _run_log_analysis(
             rt.registry,
             system_prompt=log_prompt,
             tools=_LOG_ANALYSIS_TOOLS,
-            max_iterations=12,
+            max_iterations=iteration_cap("logs"),
             verbose=False,
             cancel_event=cancel_event,
             iter_timeout=600,
@@ -8284,7 +8405,7 @@ async def _run_log_analysis(
         # --- Run agent in thread ------------------------------------------
         from agentforge.context import PipelineContext
 
-        conversation_history = conversation_history or [{"role": "system", "content": _LOG_ANALYSIS_SYSTEM_PROMPT}]
+        conversation_history = conversation_history or [{"role": "system", "content": _with_tinker(_LOG_ANALYSIS_SYSTEM_PROMPT)}]
         conversation_history.append({"role": "user", "content": query})
         # Inject uploaded attachments onto the user turn (worker mode — see _run_web_search).
         conversation_history = _inject_attachments(agent_client, conversation_history, overrides)
@@ -8292,7 +8413,7 @@ async def _run_log_analysis(
         ctx.messages = conversation_history
         # Override the system prompt in messages
         if ctx.messages and ctx.messages[0].get("role") == "system":
-            ctx.messages[0] = {"role": "system", "content": _LOG_ANALYSIS_SYSTEM_PROMPT}
+            ctx.messages[0] = {"role": "system", "content": _with_tinker(_LOG_ANALYSIS_SYSTEM_PROMPT)}
 
         agent_start = time.perf_counter()
         ctx = await _cancellable_wait(
@@ -8545,8 +8666,8 @@ async def _run_pipeline(
     for domain lookups, rather than re-passing everything through the context window.
     """
     # Read the pipeline LLM profile from framework-config (pipeline.profile).
-    # Default: "thinker" (mistral-large-3:675b-cloud, 8k tokens). Note: the
-    # iteration cap is not read here — pipeline.max_iterations in YAML is not wired up.
+    # Default: "thinker" (mistral-large-3:675b-cloud, 8k tokens). The round
+    # cap is iterations.pipeline, read in _run_agent.
     pipeline_llm_profile = "thinker"
     try:
         from agentforge.config import get_config as get_fw_config
@@ -8741,6 +8862,50 @@ def _reminder_query_suffix(query: str, tool_subset: list[str] | None) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _session_workdir_for(db: "ChatDatabase", session_id: str, overrides: dict | None) -> str | None:
+    """The session's folder: from the job payload on a worker, else from the session row."""
+    if overrides and overrides.get("_session_workdir"):
+        return str(overrides["_session_workdir"])
+    try:
+        row = db.get_session(session_id) if session_id else None
+    except Exception:  # noqa: BLE001 — the worker's stand-in database has no rows
+        return None
+    return getattr(row, "workdir", None) if row is not None else None
+
+
+LIGHT_ROUTE_PROFILE = "agent-light"
+
+
+def _light_route_tool_budget(llm_profile: str) -> tuple[int | None, int | None]:
+    """(nudge, hard stop) tool-call counts for the light route; (None, None) elsewhere.
+
+    ``agent.light_route_tool_nudge`` / ``agent.light_route_max_tool_calls`` in the framework
+    config override the defaults; 0 turns either off.
+    """
+    if llm_profile != LIGHT_ROUTE_PROFILE:
+        return None, None
+    cfg = get_config()
+    nudge = int(cfg.get("agent.light_route_tool_nudge", 5) or 0)
+    stop = int(cfg.get("agent.light_route_max_tool_calls", 10) or 0)
+    return nudge or None, stop or None
+
+
+def _workdir_prompt_line(workdir: str | None) -> str:
+    if not workdir:
+        return ""
+    return (
+        f"Working directory: {workdir}. This session was started there from the CLI. "
+        "Search this directory and its children unless the user names another place. "
+        "Resolve relative paths against it, and pass paths under this directory to tools. "
+        "Prefer read_file / find_files over shell for looking at files."
+    )
+
+
+def _with_workdir(prompt: str, workdir: str | None) -> str:
+    line = _workdir_prompt_line(workdir)
+    return f"{prompt}\n\n{line}" if line else prompt
+
+
 async def _run_agent(
     ws: WebSocket,
     query: str,
@@ -8789,6 +8954,8 @@ async def _run_agent(
     # (The earlier set in _process_query / _execute_agent_job doesn't reliably
     # survive into this runner's context.)
     set_request_session_id(session_id)
+    session_workdir = _session_workdir_for(db, session_id, overrides)
+    set_request_workdir(session_workdir)
 
     # Thread-safe sender (guards against closed socket)
     def send_sync(msg: dict) -> None:
@@ -8920,11 +9087,14 @@ async def _run_agent(
 
         # Select tool subset using tool_profile (may differ from llm_profile
         # in @pipeline mode where tool_profile="pipeline", llm_profile="agent").
-        tool_subset = _tools_override if _tools_override is not None else rt.agent_profiles.get(tool_profile)
-        # No fixed round cap. A cap of 10 force-finished real multi-step runs
-        # while the model was still calling tools. Stop, duplicate-call abort,
-        # hallucinated-tool abort, and repeated tool errors still end the loop.
-        max_iters = 0
+        tool_subset = _tools_override if _tools_override is not None else rt.tools_for_profile(tool_profile)
+        # iterations.<mode> in framework-config.yaml. 0 means no cap.
+        # Stop, duplicate-call abort, hallucinated-tool abort, and repeated
+        # tool errors still end the loop.
+        max_iters = iteration_cap(_mode_name)
+        # The router sends small tasks to agent-light; there a long tool chain means the
+        # model wandered off (a README review that ended in `docker compose restart`).
+        _nudge_at, _stop_at = _light_route_tool_budget(llm_profile)
 
         # Build system prompt — append mode-specific suffix if provided
         # (e.g., @pipeline workflow guidance injected by _run_pipeline).
@@ -8934,12 +9104,14 @@ async def _run_agent(
         system_prompt = _inject_user_context(full_prompt, rt)
         if _system_prompt_suffix:
             system_prompt = system_prompt + "\n\n" + _system_prompt_suffix
+        system_prompt = _with_workdir(system_prompt, session_workdir)
         _rem_suffix = _reminder_query_suffix(query, tool_subset)
         if _rem_suffix:
             system_prompt = system_prompt + "\n\n" + _rem_suffix
 
         # Inject skill instructions (full on first turn)
         system_prompt = _inject_skills(system_prompt, overrides, condensed=False)
+        system_prompt = _with_tinker(system_prompt)
 
         # Build condensed prompt for iteration 2+ (if enabled)
         _condensed_prompt: str | None = None
@@ -8947,9 +9119,11 @@ async def _run_agent(
             _condensed_prompt = condensed_base
             if _system_prompt_suffix:
                 _condensed_prompt = _condensed_prompt + "\n\n" + _system_prompt_suffix
+            _condensed_prompt = _with_workdir(_condensed_prompt, session_workdir)
             if _rem_suffix:
                 _condensed_prompt = _condensed_prompt + "\n\n" + _rem_suffix
             _condensed_prompt = _inject_skills(_condensed_prompt, overrides, condensed=True)
+            _condensed_prompt = _with_tinker(_condensed_prompt)
 
         # --- Agent event callback: streams progress to WS ---
         _agent_event = _make_agent_event_callback(send_sync, db, session_id, total_start)
@@ -8968,6 +9142,8 @@ async def _run_agent(
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),
             max_tool_output=rt.af_settings.agent.max_tool_output,
+            max_tool_calls=_stop_at,
+            tool_call_nudge=_nudge_at,
             read_only=bool((overrides or {}).get("read_only")),
         )
 
@@ -9376,6 +9552,32 @@ async def _run_agent(
 
         await hooks_run_cancelled(session_id, mode="agent", duration_ms=int(elapsed * 1000))
 
+    except asyncio.TimeoutError as exc:
+        elapsed = time.perf_counter() - total_start
+        logger.error("Agent run timed out after %.1fs — session %s", elapsed, session_id)
+        msg = str(exc) or f"Agent run timed out after {int(elapsed)}s."
+        error_msg = protocol.agent_error(msg, recoverable=False)
+        db.add_message(
+            session_id=session_id,
+            role="assistant",
+            msg_type="error",
+            content=msg,
+            metadata=error_msg,
+        )
+        if not ws_closed:
+            try:
+                await ws.send_json(error_msg)
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+        from ._hooks import hooks_run_error
+
+        await hooks_run_error(
+            session_id,
+            mode="agent",
+            duration_ms=int(elapsed * 1000),
+            error_message=msg,
+        )
+
     except Exception as exc:
         logger.exception("Agent run failed for session %s", session_id)
         error_msg = protocol.agent_error(str(exc), recoverable=False)
@@ -9406,11 +9608,6 @@ async def _run_agent(
 # ---------------------------------------------------------------------------
 # SQL execution mode — RAG schema lookup → agent generates & runs SQL
 # ---------------------------------------------------------------------------
-
-# No round cap. Schema extract plus follow-up queries does not fit in
-# 8 iterations, and the cap forced a no-tools wrap-up mid-task.
-# Duplicate-call guards, error escalation, and cancel still end a runaway.
-_SQL_MAX_ITERATIONS = None
 
 _SQL_SYSTEM_PROMPT_TEMPLATE = """\
 You are AgentForge, an AI assistant for your team.
@@ -9763,7 +9960,7 @@ async def _run_sql(
             rt.registry,
             system_prompt=sql_system_prompt,
             tools=tool_subset,
-            max_iterations=_SQL_MAX_ITERATIONS,
+            max_iterations=iteration_cap("sql"),
             verbose=False,
             cancel_event=cancel_event,
             on_event=_agent_event,
@@ -10308,6 +10505,9 @@ async def _run_discovery(
             if plan.total_reclaimable:
                 result_parts.append(f"Total reclaimable: **{plan.total_reclaimable}**\n")
 
+            if plan.raw_report:
+                result_parts.append("\n" + plan.raw_report.strip() + "\n")
+
             if plan.recommendations:
                 result_parts.append("\n### Recommendations\n")
                 for i, rec in enumerate(plan.recommendations, 1):
@@ -10469,7 +10669,7 @@ async def _run_custom_agent(
     agent_id = agent_cfg["id"]
     profile: str = agent_cfg.get("profile", "agent")
     tools_cfg = agent_cfg.get("tools", [])
-    max_iterations: int = int(agent_cfg.get("max_iterations", 10))
+    max_iterations = configured_cap(agent_cfg, "custom_agent")
     iter_timeout: int = int(agent_cfg.get("iter_timeout", 600))
     description: str = agent_cfg.get("description", agent_id)
     system_prompt: str = agent_cfg.get("prompt_text", "")
@@ -10491,6 +10691,10 @@ async def _run_custom_agent(
     # actually runs on. Injecting only into the AgentLoop arg below was a no-op
     # (ctx.messages[0] gets overwritten with the raw system_prompt).
     system_prompt = _inject_user_context(system_prompt, rt)
+    # After user context: that file lists other trees (~/www). The folder has to come last.
+    session_workdir = _session_workdir_for(db, session_id, overrides)
+    set_request_workdir(session_workdir)
+    system_prompt = _with_workdir(system_prompt, session_workdir)
 
     # tool list: None → full registry; list → explicit allowlist
     tool_list: list[str] | None = None if tools_cfg == "all" else (tools_cfg or None)
@@ -11906,7 +12110,7 @@ async def _run_review(
                     rt.registry,
                     system_prompt=system_prompt,
                     tools=_REVIEW_TOOLS,
-                    max_iterations=15,
+                    max_iterations=iteration_cap("review"),
                     verbose=False,
                     cancel_event=cancel_event,
                     deep_think=bool(client.profile.thinking_budget),
@@ -12186,10 +12390,14 @@ _RESEARCH_TOOLS = [
 
 
 def _research_settings() -> dict:
-    """framework-config.yaml `research:` block. Missing keys use these defaults."""
+    """framework-config.yaml `research:` block. Missing keys use these defaults.
+
+    ``max_iterations`` defaults to no cap. A positive ``research.max_iterations``
+    sets it. ``0`` or null stays uncapped.
+    """
     defaults = {
         "max_workers": 12,
-        "max_iterations": 6,
+        "max_iterations": None,
         "max_tool_calls": 15,
         "max_tool_output": 5000,
         "max_tokens": 131072,
@@ -12236,7 +12444,9 @@ def _research_settings() -> dict:
         min_agents = max_agents
     return {
         "max_workers": _pos("max_workers"),
-        "max_iterations": _pos("max_iterations"),
+        "max_iterations": (
+            parse_iteration_cap(raw.get("max_iterations")) if "max_iterations" in raw else None
+        ),
         "max_tool_calls": _pos("max_tool_calls"),
         "max_tool_output": _pos("max_tool_output"),
         "max_tokens": _pos("max_tokens"),
@@ -12561,7 +12771,7 @@ async def _run_research(
                     strategy=spec["strategy"],
                     sources_hint=sources_hint_str,
                 )
-                sub_prompt = _inject_user_context(sub_prompt, rt)
+                sub_prompt = _with_tinker(_inject_user_context(sub_prompt, rt))
 
                 # Select tool subset: include web_fetch_rendered only if sidecar needed
                 if spec.get("needs_sidecar", False):
@@ -12757,9 +12967,11 @@ async def _run_research(
                     ws_closed = True
 
             aggregator_template = _load_prompt("research_aggregator")
-            aggregator_prompt = aggregator_template.format(
-                query=query,
-                findings=findings_text,
+            aggregator_prompt = _with_tinker(
+                aggregator_template.format(
+                    query=query,
+                    findings=findings_text,
+                )
             )
 
             from agentforge.backends._retry import retry_call

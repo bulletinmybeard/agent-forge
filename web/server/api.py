@@ -3220,10 +3220,11 @@ async def dry_run(body: DryRunRequest):
             )
         elif rt.agent_available:
             selected_profile = profile_result.get("profile") or "agent"
-            tool_names = rt.agent_profiles.get(selected_profile, [])
+            tool_names = rt.tools_for_profile(selected_profile)
             tool_info["tools"] = list(tool_names)
             tool_info["count"] = len(tool_names)
-            tool_info["source"] = f"agent_profiles['{selected_profile}']"
+            source = "registry (all tools)" if selected_profile == "agent" else f"agent_profiles['{selected_profile}']"
+            tool_info["source"] = source
             tool_sub_steps.append(
                 {
                     "id": "mode_check",
