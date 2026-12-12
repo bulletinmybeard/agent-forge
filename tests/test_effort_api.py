@@ -22,6 +22,10 @@ def test_effort_levels_and_session_effort(tmp_path: Path, monkeypatch):
     with TestClient(app) as client:
         api_module.set_database(db)
 
+        cfg = api_module.get_fw_config()
+        monkeypatch.setattr(cfg, "_effort_order", ("low", "medium", "high"))
+        medium_map = cfg._compute_active_map("ollama")
+        monkeypatch.setattr(cfg, "_effort_maps", {"low": dict(medium_map), "high": dict(medium_map)})
         levels = client.get("/api/effort-levels")
         assert levels.status_code == 200
         body = levels.json()
