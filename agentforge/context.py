@@ -54,6 +54,7 @@ class PipelineContext:
     _plan_fragment_nudge_sent: bool = False
     _length_nudge_sent: bool = False
     _reasoning_nudge_sent: bool = False
+    _tool_budget_nudge_sent: bool = False
 
     # -- convenience helpers ------------------------------------------------
 

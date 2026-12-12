@@ -66,6 +66,25 @@ def html_to_markdown(html: str) -> str:
     return text.strip()
 
 
+_HEADING_SPLIT = re.compile(r"(?=^#{1,6} )", re.M)
+
+
+def focus_page(text: str, query: str) -> str:
+    """Keep heading sections that mention *query*. No match returns *text*."""
+    focus = query.strip() if isinstance(query, str) else ""
+    if not focus or not text.strip():
+        return text
+    terms = [word.lower() for word in re.findall(r"[^\W\d_]{4,}", focus, flags=re.UNICODE)]
+    needle = focus.lower()
+    parts = [part for part in _HEADING_SPLIT.split(text) if part.strip()]
+    if len(parts) <= 1:
+        return text
+    kept = [part.strip() for part in parts if needle in part.lower() or any(term in part.lower() for term in terms)]
+    if not kept:
+        return text
+    return "\n\n".join(kept)
+
+
 def clip_page(text: str, max_chars: int) -> tuple[str, bool]:
     """Cut *text* to *max_chars*, preferring the last heading or blank line.
 

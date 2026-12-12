@@ -15,7 +15,7 @@ Usage::
     registry = ToolRegistry()
     register_builtin_tools(registry)
 
-    agent = AgentLoop(client, registry, max_iterations=10)
+    agent = AgentLoop(client, registry)
     result = agent.run("What files are in /tmp and how large is each?")
     print(result.result)
 """
@@ -46,6 +46,7 @@ from agentforge.tools.shell import take_executed_shell_command
 from .client import AIClient, ChatResponse, add_model_used, profile_display_label
 from .config import get_config
 from .context import PipelineContext
+from .iterations import UNSET_CAP, UnsetCap, iteration_cap
 from .tools import ToolRegistry
 from .tools.registry import submit_with_context
 
@@ -262,6 +263,24 @@ def _best_answer_from_iterations(
     return max(pool, key=len)
 
 
+_SINGLE_SHELL_NUDGE_AT = (3, 8)
+
+
+def _single_shell_batch_nudge(streak: int) -> str | None:
+    """Tell the model to stop sending one shell per turn.
+
+    Fired twice per streak. A batched turn or a non-shell tool resets it.
+    """
+    if streak not in _SINGLE_SHELL_NUDGE_AT:
+        return None
+    return (
+        "[System] The last several turns were one shell call each. "
+        "Send every check that does not depend on a result you still need "
+        "in this response: several tool calls, or one shell command joined with &&. "
+        "Read a file once with read_file. Do not cat, head, or tail it."
+    )
+
+
 def _coerce_final_text(
     content: str | None,
     thinking: str | None,
@@ -361,7 +380,7 @@ class AgentLoop:
         system_prompt: str = DEFAULT_AGENT_SYSTEM_PROMPT,
         system_prompt_condensed: str | None = None,
         tools: list[str] | None = None,
-        max_iterations: int | None = 10,
+        max_iterations: int | None | UnsetCap = UNSET_CAP,
         deep_think: bool = False,
         temperature: float | None = None,
         verbose: bool = False,
@@ -369,6 +388,7 @@ class AgentLoop:
         iter_timeout: int | None = None,
         max_tool_output: int | None = None,
         max_tool_calls: int | None = None,
+        tool_call_nudge: int | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
         stream_final: bool = False,
         read_only: bool = False,
@@ -379,8 +399,8 @@ class AgentLoop:
         self._system_prompt = system_prompt
         self._system_prompt_condensed = system_prompt_condensed
         self._tool_names = tools
-        # 0 or None: no round cap. The loop still stops when the model
-        # answers, the user cancels, or a stuck-loop guard fires.
+        if isinstance(max_iterations, UnsetCap):
+            max_iterations = iteration_cap("default")
         self._max_iterations = max_iterations if max_iterations and max_iterations > 0 else None
         self._deep_think = deep_think
         self._temperature = temperature
@@ -389,6 +409,8 @@ class AgentLoop:
         self._iter_timeout = iter_timeout or 600
         self._max_tool_output = max_tool_output or 16_000
         self._max_tool_calls = max_tool_calls if max_tool_calls and max_tool_calls > 0 else None
+        # One reminder to wrap up after this many tool calls; max_tool_calls is the hard stop.
+        self._tool_call_nudge = tool_call_nudge if tool_call_nudge and tool_call_nudge > 0 else None
         self._on_event = on_event or (lambda _kind, _data: None)
         self._stream_final = stream_final
         self._active_query = ""
@@ -983,6 +1005,7 @@ class AgentLoop:
         _error_messages: list[str] = []  # accumulated error messages
         _search_escalation_fired = False  # only fire once per run
         _tool_calls_used = 0
+        _single_shell_streak = 0
 
         i = 0
         while True:
@@ -1773,6 +1796,17 @@ class AgentLoop:
                 )
                 # Give the model one more chance to produce a final answer.
 
+            only_shell = n_calls == 1 and response.tool_calls[0].get("name") == "shell"
+            _single_shell_streak = _single_shell_streak + 1 if only_shell else 0
+            batch_nudge = None if _iter_stuck else _single_shell_batch_nudge(_single_shell_streak)
+            if batch_nudge:
+                logger.info(
+                    "[Agent] Single-shell streak %d at iteration %d — asking for a batch",
+                    _single_shell_streak,
+                    i,
+                )
+                ctx.messages.append({"role": "user", "content": batch_nudge})
+
             # --- Search escalation: track consecutive error iterations ---
             # An iteration "errored" if every tool result is an error
             # (Python exceptions, shell non-zero exit codes, etc.)
@@ -1893,6 +1927,24 @@ class AgentLoop:
             # text turn (no tools). Thinking models often burn the budget on
             # tool_calls + empty content; without this we hit for/else salvage.
             over_tool_budget = self._max_tool_calls is not None and _tool_calls_used >= self._max_tool_calls
+            if (
+                self._tool_call_nudge is not None
+                and _tool_calls_used >= self._tool_call_nudge
+                and not over_tool_budget
+                and not getattr(ctx, "_tool_budget_nudge_sent", False)
+            ):
+                ctx._tool_budget_nudge_sent = True
+                logger.info("[Agent] %d tool calls on a small task — nudging to answer", _tool_calls_used)
+                ctx.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[System] This was routed as a small task and you have made {_tool_calls_used} "
+                            "tool calls. Answer now from what you have. Make another call only if the "
+                            "answer is impossible without it, and stay within what the user asked."
+                        ),
+                    }
+                )
             over_iter_budget = self._max_iterations is not None and i >= self._max_iterations
             if (over_tool_budget or over_iter_budget) and not ctx.result:
                 if over_tool_budget:

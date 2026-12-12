@@ -45,13 +45,13 @@ class TestIndexKnowledgeBatchSaq:
         ]
         entries_json = json.dumps(entries)
 
+        from web.server.queue.jobs_saq import index_knowledge_batch_saq
+
         with patch("web.server.queue.jobs_common._post_status", new_callable=MagicMock):
             with patch(
-                "app.services.knowledge_service.knowledge_service",
+                "web.server.queue.jobs_saq.knowledge_service",
                 mock_knowledge_service,
             ):
-                from web.server.queue.jobs_saq import index_knowledge_batch_saq
-
                 ctx = {"job": MagicMock()}
                 result = asyncio.run(index_knowledge_batch_saq(ctx, job_id="test-job", entries_json=entries_json))
                 assert result["indexed"] == 2

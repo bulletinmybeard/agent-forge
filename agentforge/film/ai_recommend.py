@@ -12,6 +12,7 @@ from agentforge.film.recommend import merge_candidates
 from agentforge.film.store import get_store
 from agentforge.film.tmdb import fetch_media, similar_and_recommended
 from agentforge.film.vectors import search_neighbors
+from agentforge.iterations import iteration_cap
 from agentforge.review.loop import extract_agent_loop_output
 from agentforge.tools.registry import ToolRegistry
 from agentforge.tools.tmdb import register_tmdb_tools
@@ -142,7 +143,7 @@ def run_ai_recommend(*, seed_title: str = "", tmdb_id: str = "", media_type: str
         reg,
         system_prompt=_SYSTEM,
         tools=_INNER_TOOLS,
-        max_iterations=6,
+        max_iterations=iteration_cap("film_recommend"),
         verbose=False,
         iter_timeout=120,
         stream_final=False,

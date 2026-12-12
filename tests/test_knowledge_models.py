@@ -125,7 +125,20 @@ class TestBulkDeleteRequest:
 
 class TestValidContentTypes:
     def test_expected_types(self):
-        expected = {"note", "reference", "documentation", "document", "cheatsheet", "snippet"}
+        expected = {
+            "note",
+            "reference",
+            "documentation",
+            "document",
+            "cheatsheet",
+            "snippet",
+            "meeting",
+            "journal",
+            "decision",
+            "question",
+            "incident",
+            "task",
+        }
         assert VALID_CONTENT_TYPES == expected
 
     @pytest.mark.parametrize("content_type", sorted(VALID_CONTENT_TYPES))
@@ -133,11 +146,15 @@ class TestValidContentTypes:
         req = CreateEntryRequest(title="T", content="c", content_type=content_type)
         assert req.content_type == content_type
 
+    def test_custom_slug_accepted(self):
+        req = CreateEntryRequest(title="T", content="c", content_type="project")
+        assert req.content_type == "project"
+
     @pytest.mark.parametrize(
         "content_type",
-        ["code", "command", "url", "config", "error_solution", "api_example"],
+        ["", "Project", "error_solution", "a type", "project!"],
     )
-    def test_legacy_types_rejected(self, content_type: str):
+    def test_malformed_types_rejected(self, content_type: str):
         with pytest.raises(ValidationError):
             CreateEntryRequest(title="T", content="c", content_type=content_type)
 

@@ -48,6 +48,7 @@ from agentforge.builder.store import (
     wrap_plan,
     write_plan_workspace,
 )
+from agentforge.iterations import iteration_cap
 from agentforge.review.gather import gather_review_context
 from agentforge.review.loop import extract_agent_loop_output
 from agentforge.review.style import resolve_review_max_workers
@@ -458,7 +459,7 @@ async def _draft_plan(
                 rt.registry,
                 system_prompt=system,
                 tools=_PLAN_TOOLS,
-                max_iterations=18,
+                max_iterations=iteration_cap("build_plan"),
                 verbose=False,
                 cancel_event=cancel_event,
                 deep_think=bool(client.profile.thinking_budget),
@@ -827,7 +828,7 @@ async def _execute_plan(
             rt.registry,
             system_prompt=system,
             tools=tools,
-            max_iterations=20,
+            max_iterations=iteration_cap("build_task"),
             verbose=False,
             cancel_event=cancel_event,
             deep_think=bool(client.profile.thinking_budget),

@@ -9,6 +9,7 @@ from chalkbox.logging.bridge import get_logger
 from ..agent import AgentLoop
 from ..client import AIClient
 from ..context import PipelineContext
+from ..iterations import UNSET_CAP, UnsetCap, iteration_cap
 from ..tools import ToolRegistry
 from .base import BaseStep
 
@@ -23,7 +24,7 @@ class AgentLoopStep(BaseStep):
 
         pipeline = Pipeline([
             InputRefiner(refiner_client),
-            AgentLoopStep(main_client, registry, max_iterations=5),
+            AgentLoopStep(main_client, registry),
             OutputRefiner(main_client),
         ])
 
@@ -39,7 +40,7 @@ class AgentLoopStep(BaseStep):
         *,
         system_prompt: str | None = None,
         tools: list[str] | None = None,
-        max_iterations: int = 10,
+        max_iterations: int | None | UnsetCap = UNSET_CAP,
         deep_think: bool = False,
         temperature: float | None = None,
         verbose: bool = False,
@@ -48,6 +49,8 @@ class AgentLoopStep(BaseStep):
     ) -> None:
         super().__init__(name=name, condition=condition)
 
+        if isinstance(max_iterations, UnsetCap):
+            max_iterations = iteration_cap("agent_step")
         kwargs: dict = {
             "tools": tools,
             "max_iterations": max_iterations,

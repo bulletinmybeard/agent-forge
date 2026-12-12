@@ -34,9 +34,10 @@ from typing import IO, TYPE_CHECKING
 
 from chalkbox.logging.bridge import get_logger
 
-from agentforge.config import get_config
+from agentforge.config import get_config, get_request_workdir
 from agentforge.tools.command_policy import evaluate
 from agentforge.tools.command_policy_store import get_effective_policy
+from agentforge.tools.filesystem import read_file
 
 from .registry import tool
 
@@ -655,6 +656,29 @@ def _detect_agent_tool_misuse(command: str) -> str | None:
     return None
 
 
+def _bare_cat_path(command: str) -> str | None:
+    """Return the path when *command* is ``cat`` of exactly one file.
+
+    Anything with a pipe, redirect, ``&&``, or a second operand stays a shell
+    command. ``cat file | head`` and ``cat > out`` are not file reads.
+    """
+    # Leave shell operators and expansion syntax to the shell, even when quoted.
+    if any(char in command for char in "|&;<>()$`*?[{}\n\r"):
+        return None
+    try:
+        parts = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    if len(parts) < 2 or parts[0] != "cat":
+        return None
+    args = parts[1:]
+    if args[0] == "--":
+        args = args[1:]
+    if len(args) != 1 or args[0].startswith("-"):
+        return None
+    return args[0]
+
+
 def _validate_command(command: str) -> str | None:
     """Validate a command against the effective command policy.
 
@@ -670,6 +694,12 @@ def _validate_command(command: str) -> str | None:
 # ---------------------------------------------------------------------------
 # shell — general-purpose local command execution
 # ---------------------------------------------------------------------------
+
+
+_CAT_READ_FILE_FOOTNOTE = (
+    "\n\n[read_file] If this output is truncated, read the remaining lines with read_file "
+    "using offset/limit; otherwise do not read the file again."
+)
 
 
 @tool(
@@ -691,8 +721,12 @@ def _validate_command(command: str) -> str | None:
         "waiting for interactive confirmation in a non-interactive shell. "
         "For removing single files use plain 'rm <file>' without -f so missing-file "
         "errors are still visible. "
-        "When running commands that produce a lot of output (logs, find, etc.), "
-        "pipe through head/tail to limit output size."
+        "Do not use shell for local Docker start, stop, restart, network create/remove, "
+        "or compose up/down. Those are docker_start, docker_stop, docker_restart, "
+        "docker_network_create, docker_network_rm, docker_compose_up, and docker_compose_down. "
+        "Do not use shell to read a file: a bare cat of one file is returned by "
+        "read_file, and head/tail of a source or config file is the wrong tool. "
+        "Pipe through head only to cap a huge command such as logs or find."
     )
 )
 def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
@@ -706,7 +740,7 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
         docker_* tools).
 
     command: the shell command to execute (e.g., 'npm --version', 'poetry install')
-    cwd: working directory to run in (default: current directory)
+    cwd: working directory to run in (default: the folder a CLI session started in, else the current directory)
     timeout: max execution time in seconds (0 = use default 600s). Use 900+ for very large installs/scaffolding.
 
     Examples:
@@ -743,13 +777,30 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
     if err:
         return err
 
-    # Resolve working directory
+    # Resolve working directory. Without one, a CLI session's folder is the
+    # default, as long as it exists on this host (the worker may run elsewhere).
     work_dir = None
+    if not cwd:
+        session_dir = get_request_workdir()
+        if session_dir and Path(session_dir).expanduser().is_dir():
+            cwd = session_dir
     if cwd:
         expanded = os.path.expanduser(cwd)
         work_dir = Path(expanded).resolve()
         if not work_dir.is_dir():
             return f"Error: Working directory '{cwd}' does not exist."
+
+    # A one-file cat is a read. Return the whole file in this turn instead of
+    # making the model page through it with head/tail on later turns.
+    cat_path = _bare_cat_path(command)
+    if cat_path is not None:
+        path = Path(cat_path).expanduser()
+        if not path.is_absolute():
+            path = (work_dir or Path.cwd()) / path
+        text = read_file(str(path))
+        if text.startswith("Error"):
+            return text
+        return text + _CAT_READ_FILE_FOOTNOTE
 
     # Resolve timeout
     if timeout <= 0:

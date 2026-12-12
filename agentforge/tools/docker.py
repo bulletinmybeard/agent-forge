@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -27,6 +28,12 @@ if TYPE_CHECKING:
     from .registry import ToolRegistry
 
 logger = get_logger(__name__)
+
+# Container and network names. A leading dash would be read as a flag.
+_DOCKER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_NETWORK_DRIVERS = frozenset({"bridge", "overlay", "macvlan", "ipvlan"})
+_BUILTIN_NETWORKS = frozenset({"bridge", "host", "none"})
+_STOP_TIMEOUT = (1, 300)
 
 
 # ---------------------------------------------------------------------------
@@ -102,6 +109,85 @@ def _run_json(
             return results
         except json.JSONDecodeError:
             return raw  # return raw text as fallback
+
+
+def _run_checked(cmd: list[str], timeout: int = 30, *, cwd: str | None = None) -> str:
+    """Run a mutating docker command. Non-zero exits come back as ``Error:``."""
+    try:
+        result = subprocess.run(
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=cwd,
+        )
+    except subprocess.TimeoutExpired:
+        return f"Error: command timed out ({timeout}s limit)"
+    except FileNotFoundError:
+        return "Error: docker command not found. Is Docker installed?"
+    except Exception as exc:
+        return f"Error: {exc}"
+
+    output = (result.stdout or "").strip()
+    stderr = (result.stderr or "").strip()
+    detail = stderr or output
+    if "Cannot connect to the Docker daemon" in detail:
+        return "Error: Docker daemon is not running. Start it with: sudo systemctl start docker"
+    if result.returncode != 0:
+        return f"Error: {detail or f'exit {result.returncode}'}"
+    return output or "(no output)"
+
+
+def _docker_name(value: str) -> str | None:
+    name = str(value or "").strip()
+    if _DOCKER_NAME.fullmatch(name):
+        return name
+    return None
+
+
+def _name_error(value: str, *, what: str) -> str:
+    return f"Error: invalid {what} name {value!r}."
+
+
+def _grace(timeout: int) -> int | str:
+    try:
+        seconds = int(timeout)
+    except (TypeError, ValueError):
+        return "Error: timeout must be a number of seconds."
+    low, high = _STOP_TIMEOUT
+    if seconds < low or seconds > high:
+        return f"Error: timeout must be between {low} and {high} seconds."
+    return seconds
+
+
+def _cidr(value: str) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})", text)
+    if match is None:
+        return None
+    if any(int(part) > 255 for part in match.groups()[:4]):
+        return None
+    if int(match.group(5)) > 32:
+        return None
+    return text
+
+
+def _compose_target(path: str, file: str = "") -> tuple[str, str] | str:
+    """Return ``(cwd, compose file)`` or an error string."""
+    raw = os.path.abspath(os.path.expanduser(str(path or "").strip() or "."))
+    if os.path.isfile(raw):
+        folder = os.path.dirname(raw) or "."
+        return folder, raw
+    if not os.path.isdir(raw):
+        return f"Error: path does not exist: {raw}"
+    name = str(file or "").strip() or "docker-compose.yml"
+    compose = name if os.path.isabs(name) else os.path.join(raw, name)
+    if not os.path.isfile(compose):
+        return f"Error: compose file not found: {compose}"
+    return raw, compose
 
 
 def _count_lines(output: str) -> int:
@@ -639,6 +725,183 @@ def docker_cleanup_preview() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Changes: containers, networks, compose
+# ---------------------------------------------------------------------------
+
+
+@tool(confirm="Start container '{container}'?")
+def docker_start(container: str) -> str:
+    """Start a stopped LOCAL Docker container.
+
+    When to use: The user asked to start one local container that already exists.
+    When NOT to use: Remote hosts (use ssh), bringing a compose stack up
+        (use docker_compose_up), creating a new container from an image.
+    Input: container — name or id.
+    Output: The container name, or an Error line.
+    """
+    name = _docker_name(container)
+    if name is None:
+        return _name_error(container, what="container")
+    output = _run_checked(["docker", "start", name], timeout=60)
+    if output.startswith("Error:"):
+        return output
+    return f"Started '{name}'.\n\n{output}"
+
+
+@tool(confirm="Stop container '{container}'? Grace period {timeout}s, then SIGKILL.")
+def docker_stop(container: str, timeout: int = 10) -> str:
+    """Stop one LOCAL Docker container and wait for it to exit.
+
+    When to use: The user asked to stop one local container. Call once per
+        container. GitLab CE often needs timeout=90 or Docker SIGKILLs it
+        (exit 137) after the default 10s.
+    When NOT to use: Remote hosts (use ssh), stopping a whole compose project
+        (use docker_compose_down). Do not wrap this in shell.
+    Input: container — name or id.
+        timeout — seconds to wait after SIGTERM before SIGKILL (1-300, default 10).
+    Output: The container name, or an Error line.
+    """
+    name = _docker_name(container)
+    if name is None:
+        return _name_error(container, what="container")
+    grace = _grace(timeout)
+    if isinstance(grace, str):
+        return grace
+    output = _run_checked(["docker", "stop", "-t", str(grace), name], timeout=grace + 20)
+    if output.startswith("Error:"):
+        return output
+    return f"Stopped '{name}' (grace {grace}s).\n\n{output}"
+
+
+@tool(confirm="Restart container '{container}'? Grace period {timeout}s.")
+def docker_restart(container: str, timeout: int = 10) -> str:
+    """Restart one LOCAL Docker container.
+
+    When to use: The user asked to restart one local container.
+    When NOT to use: Remote hosts (use ssh). A slow service such as GitLab
+        needs timeout=90.
+    Input: container — name or id.
+        timeout — seconds to wait on the way down (1-300, default 10).
+    Output: The container name, or an Error line.
+    """
+    name = _docker_name(container)
+    if name is None:
+        return _name_error(container, what="container")
+    grace = _grace(timeout)
+    if isinstance(grace, str):
+        return grace
+    output = _run_checked(["docker", "restart", "-t", str(grace), name], timeout=grace + 30)
+    if output.startswith("Error:"):
+        return output
+    return f"Restarted '{name}' (grace {grace}s).\n\n{output}"
+
+
+@tool(confirm="Create Docker network '{name}' (driver {driver})?")
+def docker_network_create(name: str, driver: str = "bridge", subnet: str = "") -> str:
+    """Create a LOCAL Docker network.
+
+    When to use: The user asked for a new bridge, overlay, macvlan, or ipvlan network.
+    When NOT to use: Listing networks (use docker_networks), remote hosts (use ssh).
+    Input: name — network name.
+        driver — bridge, overlay, macvlan, or ipvlan (default bridge).
+        subnet — optional IPv4 CIDR, for example 172.32.0.0/16.
+    Output: The new network id, or an Error line.
+    """
+    net = _docker_name(name)
+    if net is None:
+        return _name_error(name, what="network")
+    kind = str(driver or "").strip().lower() or "bridge"
+    if kind not in _NETWORK_DRIVERS:
+        allowed = ", ".join(sorted(_NETWORK_DRIVERS))
+        return f"Error: driver must be one of: {allowed}."
+    cidr = _cidr(subnet)
+    if cidr is None:
+        return f"Error: subnet must be an IPv4 CIDR, got {subnet!r}."
+    cmd = ["docker", "network", "create", "--driver", kind]
+    if cidr:
+        cmd.extend(["--subnet", cidr])
+    cmd.append(net)
+    output = _run_checked(cmd, timeout=30)
+    if output.startswith("Error:"):
+        return output
+    subnet_note = f", subnet {cidr}" if cidr else ""
+    return f"Created network '{net}' (driver {kind}{subnet_note}).\n\n{output}"
+
+
+@tool(confirm="Remove Docker network '{name}'?")
+def docker_network_rm(name: str) -> str:
+    """Remove a LOCAL Docker network.
+
+    When to use: The user asked to delete one custom network that no container is using.
+    When NOT to use: bridge, host, and none. Listing networks (use docker_networks).
+    Input: name — network name or id.
+    Output: The removed name, or an Error line.
+    """
+    net = _docker_name(name)
+    if net is None:
+        return _name_error(name, what="network")
+    if net in _BUILTIN_NETWORKS:
+        return f"Error: refusing to remove built-in network '{net}'."
+    output = _run_checked(["docker", "network", "rm", net], timeout=30)
+    if output.startswith("Error:"):
+        return output
+    return f"Removed network '{net}'.\n\n{output}"
+
+
+@tool(confirm="Start the compose project in '{path}'?")
+def docker_compose_up(path: str = ".", file: str = "") -> str:
+    """Start a LOCAL Docker Compose project in the background.
+
+    When to use: The user asked to bring a compose file up. Pass file when the
+        compose file is not named docker-compose.yml.
+    When NOT to use: One existing container (use docker_start), remote hosts (use ssh).
+    Input: path — project directory, or the compose file itself.
+        file — compose filename inside path (default docker-compose.yml). Ignored when
+        path is already the compose file.
+    Output: Compose output, or an Error line.
+    """
+    target = _compose_target(path, file)
+    if isinstance(target, str):
+        return target
+    folder, compose = target
+    output = _run_checked(
+        ["docker", "compose", "-f", compose, "up", "-d"],
+        timeout=180,
+        cwd=folder,
+    )
+    if output.startswith("Error:"):
+        return output
+    return f"Compose up ({compose}):\n\n{output}"
+
+
+@tool(confirm="Stop the compose project in '{path}' and remove its containers? Volumes: {volumes}.")
+def docker_compose_down(path: str = ".", file: str = "", volumes: bool = False) -> str:
+    """Stop a LOCAL Docker Compose project and remove its containers.
+
+    When to use: The user asked to take a compose project down. volumes=True
+        also deletes named volumes declared in the file. That deletes data.
+    When NOT to use: Stopping one container (use docker_stop). Do not use this
+        to quit Docker Desktop.
+    Input: path — project directory, or the compose file itself.
+        file — compose filename inside path (default docker-compose.yml).
+        volumes — also remove named volumes (default false).
+    Output: Compose output, or an Error line.
+    """
+    target = _compose_target(path, file)
+    if isinstance(target, str):
+        return target
+    folder, compose = target
+    cmd = ["docker", "compose", "-f", compose, "down"]
+    if volumes:
+        cmd.append("--volumes")
+    output = _run_checked(cmd, timeout=180, cwd=folder)
+    if output.startswith("Error:"):
+        return output
+    volume_note = " Named volumes removed." if volumes else ""
+    return f"Compose down ({compose}).{volume_note}\n\n{output}"
+
+
+# ---------------------------------------------------------------------------
 # Bulk registration
 # ---------------------------------------------------------------------------
 
@@ -652,7 +915,10 @@ def register_docker_tools(registry: ToolRegistry) -> int:
         "Docker",
         "Docker tools ONLY work on the LOCAL machine. "
         "If the user mentions a remote host (e.g., 'myserver', 'staging', or any SSH alias), "
-        "you MUST use ssh instead — NEVER call docker_ps, docker_logs, etc. for remote containers.",
+        "you MUST use ssh instead — NEVER call docker_ps, docker_logs, etc. for remote containers. "
+        "Local changes go through docker_start, docker_stop, docker_restart, "
+        "docker_network_create, docker_network_rm, docker_compose_up, and docker_compose_down. "
+        "Do not use shell for those.",
     )
 
     tools = [
@@ -666,6 +932,13 @@ def register_docker_tools(registry: ToolRegistry) -> int:
         docker_networks,
         docker_compose_status,
         docker_cleanup_preview,
+        docker_start,
+        docker_stop,
+        docker_restart,
+        docker_network_create,
+        docker_network_rm,
+        docker_compose_up,
+        docker_compose_down,
     ]
     for func in tools:
         registry.register(func, category="Docker")

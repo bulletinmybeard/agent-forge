@@ -32,6 +32,7 @@ SERVICE_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
+from agentforge import __version__ as agentforge_version
 from agentforge.session_logging import configure_session_logging
 from app.config import settings as af_settings
 from app.security import enforce_auth_policy, install_api_key_auth, install_internal_auth, set_auth_database
@@ -388,7 +389,8 @@ if af_settings.botty.enabled:
 # Health check
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "service": "agentforge-web"}
+    # Clients (af doctor, Felix) check the minimum server version from this field.
+    return {"status": "ok", "service": "agentforge-web", "version": agentforge_version}
 
 
 # In production: serve the built React app as static files.

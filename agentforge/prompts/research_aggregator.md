@@ -20,4 +20,5 @@ Instructions:
 Write the final report in raw markdown.  Do NOT wrap the whole report in
 triple-backtick code fences (```markdown ... ``` or ``` ... ```).  Output
 headings, lists, and prose directly.  Only use fenced code blocks for actual
-code, command-line snippets, or data excerpts inside the report.
+code, command-line snippets, or data excerpts inside the report. A tinker
+fence from the visual blocks section is allowed. It is not a code fence.

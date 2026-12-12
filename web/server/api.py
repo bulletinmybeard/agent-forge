@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from agentforge.client import AIClient
 from agentforge.config import get_config as get_fw_config
+from agentforge.iterations import configured_cap
 from agentforge.router import ProfileRouter, capability_for_mode
 from app.config import settings as af_settings
 from app.security import auth_enabled
@@ -275,7 +276,8 @@ async def get_welcome():
 
 
 class SessionUpdate(BaseModel):
-    title: str
+    title: str | None = None
+    effort: str | None = None
 
 
 class SessionCreate(BaseModel):
@@ -283,6 +285,7 @@ class SessionCreate(BaseModel):
     source: str | None = None
     parent_id: str | None = None
     id: str | None = None
+    effort: str | None = None
 
 
 class CommandNoteCreate(BaseModel):
@@ -297,12 +300,20 @@ class CommandNoteCreate(BaseModel):
 # -- Session endpoints ---------------------------------------------------------
 
 
+@router.get("/effort-levels")
+async def list_effort_levels():
+    """Ordered effort names and the tier map each one resolves to."""
+    return get_fw_config().effort_levels()
+
+
 @router.post("/sessions", status_code=201)
 async def create_session(body: SessionCreate):
     """Create an empty session row.
 
     Omit ``parent_id`` for a root task. Pass it to open a child call under a
     root that already exists. Children stay out of the default session list.
+
+    ``effort`` is optional. Omitted or blank stores null. An unknown name is 400.
     """
     from .session_source import normalize_source
 
@@ -314,11 +325,16 @@ async def create_session(body: SessionCreate):
         if owner is not None and owner != actor:
             raise HTTPException(status_code=404, detail="Session not found")
     try:
+        effort = get_fw_config().normalize_effort(body.effort)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
         chat = db.create_session(
             session_id,
             title=body.title,
             source=normalize_source(body.source) if body.source else "web",
             parent_session_id=body.parent_id,
+            effort=effort,
         )
     except ValueError as exc:
         status = 409 if str(exc) == "session already exists" else 400
@@ -332,6 +348,8 @@ async def list_sessions(
     offset: int = 0,
     source: str = "web",
     parent_id: str | None = None,
+    workdir: str | None = None,
+    host: str | None = None,
 ):
     """List sessions ordered by most recently created.
 
@@ -340,14 +358,20 @@ async def list_sessions(
 
     ``source`` filters by originating client (default ``"web"`` — the Agent Chat
     UI). External-app sessions are hidden unless asked for: ``?source=all`` lists
-    every source, ``?source=<name>`` a single one.
+    every source, ``?source=<name>`` a single one, ``?source=web,cli`` several.
 
     Without ``parent_id`` only root sessions are returned, so child calls stay
     out of the sidebar. ``?parent_id=<id>`` lists the calls for that task.
+
+    ``?workdir=<abs path>`` (and optionally ``?host=``) keeps the sessions a CLI
+    client started in that folder.
     """
-    sources = None if source == "all" else (source,)
+    names = tuple(s.strip() for s in source.split(",") if s.strip()) or ("web",)
+    sources = None if "all" in names else names
     db = get_db()
-    sessions = db.list_sessions(limit=limit, offset=offset, sources=sources, parent_id=parent_id)
+    sessions = db.list_sessions(
+        limit=limit, offset=offset, sources=sources, parent_id=parent_id, workdir=workdir, workdir_host=host
+    )
     result = []
     for s in sessions:
         d = s.to_dict()
@@ -623,9 +647,22 @@ async def get_messages_around(
 
 @router.patch("/sessions/{session_id}")
 async def update_session(session_id: str, body: SessionUpdate):
-    """Rename a session."""
+    """Update a session title and/or effort.
+
+    A field is written only when the client sent it. A null or blank title
+    is not a rename. Blank effort stores null. An unknown effort is 400 and
+    the row is left unchanged.
+    """
     db = get_db()
-    session = db.update_session(session_id, title=body.title)
+    fields: dict[str, str | None] = {}
+    if "title" in body.model_fields_set and (body.title or "").strip():
+        fields["title"] = body.title
+    if "effort" in body.model_fields_set:
+        try:
+            fields["effort"] = get_fw_config().normalize_effort(body.effort)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    session = db.update_session(session_id, **fields)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     return session.to_dict()
@@ -1371,7 +1408,7 @@ async def list_agents():
                 "description": agent.get("description", agent["id"]),
                 "profile": agent.get("profile", "cloud-heavy"),
                 "tools": agent.get("tools", []),
-                "max_iterations": agent.get("max_iterations", 10),
+                "max_iterations": configured_cap(agent, "custom_agent"),
                 "source": agent.get("source"),
             }
             group = agent.get("group")
@@ -3183,10 +3220,11 @@ async def dry_run(body: DryRunRequest):
             )
         elif rt.agent_available:
             selected_profile = profile_result.get("profile") or "agent"
-            tool_names = rt.agent_profiles.get(selected_profile, [])
+            tool_names = rt.tools_for_profile(selected_profile)
             tool_info["tools"] = list(tool_names)
             tool_info["count"] = len(tool_names)
-            tool_info["source"] = f"agent_profiles['{selected_profile}']"
+            source = "registry (all tools)" if selected_profile == "agent" else f"agent_profiles['{selected_profile}']"
+            tool_info["source"] = source
             tool_sub_steps.append(
                 {
                     "id": "mode_check",

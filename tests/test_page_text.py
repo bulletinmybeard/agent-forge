@@ -1,6 +1,6 @@
 """Article markdown extraction and heading-aware page clips."""
 
-from agentforge.tools.page_text import clip_page, clip_tool_output, html_to_markdown
+from agentforge.tools.page_text import clip_page, clip_tool_output, focus_page, html_to_markdown
 from agentforge.tools.search_providers.base import FetchResult
 from agentforge.tools.web_render import _format_sidecar_response
 from agentforge.tools.web_search import _format_fetch_result
@@ -73,6 +73,18 @@ def test_fetch_formatter_converts_html_and_does_not_ask_for_more():
     assert "larger max_chars" not in rendered
 
 
+def test_focus_page_keeps_heading_sections_that_mention_the_query():
+    text = "# Shop\n\nAbout the shop.\n\n## Price\n\nEUR 12 per doos.\n\n## Shipping\n\nFree over 50."
+    focused = focus_page(text, "prijs per doos")
+    assert "EUR 12" in focused
+    assert "About the shop" not in focused
+    assert "Free over 50" not in focused
+    assert focus_page(text, "nitrile gloves") == text
+    assert focus_page("No headings here, just a price of EUR 12.", "price") == (
+        "No headings here, just a price of EUR 12."
+    )
+
+
 def test_sidecar_formatter_uses_article_html():
     html = "<article><h1>KEV</h1><p>" + ("alpha " * 40) + "</p></article>"
     rendered = _format_sidecar_response(
@@ -84,6 +96,18 @@ def test_sidecar_formatter_uses_article_html():
     assert "KEV" in rendered
     assert "flattened" not in rendered
     assert "larger max_chars" not in rendered
+
+
+def test_sidecar_formatter_focuses_on_query():
+    html = "<article><h1>Shop</h1><p>About the shop.</p><h2>Price</h2><p>EUR 12 per box.</p></article>"
+    rendered = _format_sidecar_response(
+        "https://example.com/p",
+        {"html": html, "content": ""},
+        4000,
+        "price box",
+    )
+    assert "EUR 12" in rendered
+    assert "About the shop" not in rendered
 
 
 def test_layout_text_keeps_newlines_monitor_text_does_not():

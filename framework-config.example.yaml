@@ -200,6 +200,29 @@ discovery:
 pipeline:
   profile: "thinker"
 
+# Agent-loop round caps. One iteration is one model turn.
+# 0 means no cap: the loop still stops on a final answer, cancel, or a
+# stuck-loop guard. A missing key means the same.
+# @research uses research.max_iterations, not this block.
+# A custom agent sets its own max_iterations in custom_agents.yaml.
+# custom_agent here applies only when that key is omitted.
+iterations:
+  default: 0                 # AgentLoop() when the caller does not pass a cap
+  cli: 0                     # `agentforge` when --max-iterations is omitted
+  agent_step: 0              # AgentLoopStep when max_iterations is omitted
+  agent: 0                   # @agent
+  film: 0                    # @film
+  pipeline: 0                # @pipeline
+  search: 0                  # @search
+  logs: 0                    # @logs
+  sql: 0                     # @sql
+  review: 0                  # each @review specialist
+  build_plan: 0              # @plan drafting loop
+  build_task: 0              # one @build task
+  film_recommend: 0          # film_recommend_ai inner loop
+  connector: 0               # a connected-account agent
+  custom_agent: 0            # custom agent that omits max_iterations
+
 # @review specialist fan-out concurrency (style / profiles live in config.yaml)
 review:
   max_workers: 4
@@ -210,9 +233,10 @@ review:
 # Code-transform burst mode
 # @research fan-out. Every key below falls back to the value shown, so an
 # absent `research:` block behaves exactly as the hardcoded defaults did.
+# max_iterations does not: a missing or non-positive value means no cap.
 research:
   max_workers: 12            # sub-investigations running at once
-  max_iterations: 6          # agent-loop passes per sub-investigation
+  max_iterations: 0          # agent-loop passes per sub-investigation. 0 means no cap
   max_tool_calls: 15         # tool calls per sub-investigation
   max_tool_output: 12000     # chars kept per tool result, clipped on a heading. 0 falls back to 5000
   max_tokens: 131072         # num_predict. Cloud rejects 1000000

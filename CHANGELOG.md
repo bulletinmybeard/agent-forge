@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-12
+
+### Changed
+
+- **Iteration caps.** Agent-loop round caps are read from `iterations:` (`framework-config.yaml`, overridden by `config.yaml`). `0` or a missing key means no cap. Every built-in cap is `0`, including `@search`, `@plan`, `@build`, `@review`, `@logs`, `@sql`, `@research` (`research.max_iterations`), connector agents, and the custom-agent fallback. `custom_agents.yaml` sets each agent's `max_iterations` to `0`. `@build` progress events still report the task count
+
+### Fixed
+
+- **`web_fetch_rendered`.** Optional `query` is accepted, same as `web_fetch`. A call that passes `query` no longer fails with an unexpected keyword. Heading sections that mention the text are kept. When none match, or the page has no headings, the article is unchanged
+- **Routing.** Suggesting a branch name, commit message, or title from text already in the message stays in `@chat`. "Suggest git branch names from this ticket" is not the command `git branch`, so it does not enter the agent tool loop. "Give me", "write", "generate", and "what would be a good" count as the ask too. A Jira key or a quote marks where the supplied text starts, so words in a ticket title ("edit", "page") are not read as a request. Naming the artifact ("branch names", "commit message", "PR/MR title") is enough without a colon. A short prompt like that after an agent turn no longer stays in `@agent`. A command after the supplied text ("… and create it", "Then push the branch.", "… and apply the change") still goes to the classifier. So does a request for a file, the files, or a patch ("Write a file for each ticket", "Give me the files changed in the ticket", "Generate the patch for the ticket"). A verb inside the ticket title ("ticket Create contact page") does not
+- **Routing.** "How do I …", "explain …", and "difference between …" questions are no longer sent to `@agent` by a keyword pair. "How do I delete a remote git branch?" goes to the LLM router with a chat hint instead of skipping it. Questions with a path or about live state ("on this machine", "currently") are routed as before
+- **`@discover`.** A synthesis reply that is not valid JSON no longer replaces the report with the parse error. Fences, a preamble, trailing commas, and `True`/`False`/`None` still become a plan. When the reply will not parse, the report shows the playbook output or the command results already collected
+- **Routing.** The LLM router returns `needs_tools` with the mode. `needs_tools: false` routes to `@chat` even when the router picked another mode, unless a heuristic pattern already found a non-chat signal. The string `"false"` counts the same as a JSON boolean. `routing.md` decides `needs_tools` first, no longer lists general knowledge under `web_search`, and does not keep a new self-contained request in `@agent` because the previous turn was one
+
 ## [0.21.0] - 2026-11-18
 
 ### Added

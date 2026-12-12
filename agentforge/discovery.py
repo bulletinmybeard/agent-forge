@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -59,6 +60,7 @@ from typing import Any
 
 from chalkbox.logging.bridge import get_logger
 
+from .backends._thinking import strip_inline_think
 from .client import AIClient
 from .context import PipelineContext
 from .tools import ToolRegistry
@@ -84,6 +86,139 @@ def _sanitize_na(value: str) -> str:
     if value.strip().lower() in _NA_VALUES:
         return ""
     return value
+
+
+_PY_LITERALS = {"True": "true", "False": "false", "None": "null"}
+_TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
+
+
+def _relax_model_json(text: str) -> str:
+    """Turn the usual small-model JSON mistakes into something ``json.loads`` accepts.
+
+    Trailing commas, ``True``/``False``/``None``, and ``//`` comments. Quoted
+    text is left alone, so a command string that contains those words stays.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    escape = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            newline = text.find("\n", i)
+            i = n if newline < 0 else newline
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            word = text[i:j]
+            out.append(_PY_LITERALS.get(word, word))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    relaxed = "".join(out)
+    previous = None
+    while previous != relaxed:
+        previous = relaxed
+        relaxed = re.sub(
+            r'("(?:\\.|[^"\\])*")|,(\s*[}\]])',
+            lambda match: match.group(1) if match.group(1) is not None else match.group(2),
+            relaxed,
+        )
+    return relaxed
+
+
+def _json_object_slice(text: str) -> str | None:
+    """Outermost ``{...}`` in *text*, or None when the braces never close."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for i, ch in enumerate(text[start:], start):
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
+def _loads_model_json(text: str) -> dict | None:
+    """Parse a JSON object out of a model reply.
+
+    Accepts markdown fences, a preamble, chain-of-thought tags, trailing
+    commas, and Python ``True``/``False``/``None``. Returns None when the
+    reply is not an object.
+    """
+    if not text or not str(text).strip():
+        return None
+    cleaned, _thinking = strip_inline_think(str(text))
+    cleaned = cleaned.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```\s*$", "", cleaned).strip()
+    candidates = [cleaned]
+    sliced = _json_object_slice(cleaned)
+    if sliced and sliced != cleaned:
+        candidates.append(sliced)
+    for candidate in candidates:
+        for variant in (candidate, _relax_model_json(candidate)):
+            try:
+                data = json.loads(variant)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+    return None
+
+
+def _collected_output(findings: list[AreaFinding], extra_context: str | None) -> str:
+    """Playbook render, or the command transcripts, when synthesis produced no plan."""
+    if extra_context and extra_context.strip():
+        return extra_context.strip()
+    parts: list[str] = []
+    for finding in findings:
+        block = [f"### {finding.area_label}"]
+        if finding.summary:
+            block.append(finding.summary)
+        for entry in finding.raw_outputs:
+            command = entry.get("command", "")
+            output = entry.get("output", "")
+            block.append(f"$ {command}\n{output}".rstrip())
+        if finding.errors:
+            block.append("Errors: " + ", ".join(finding.errors))
+        parts.append("\n\n".join(block))
+    return "\n\n".join(parts).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +272,8 @@ class DiscoveryPlan:
     # each: {"area": ..., "action": ..., "size": ..., "risk": ...,
     #         "commands": [...], "needs_sudo": bool, "needs_confirm": bool}
     findings: list[AreaFinding] = field(default_factory=list)
+    # Command output shown when the synthesis model did not return a plan.
+    raw_report: str = ""
 
 
 # Callback types
@@ -810,42 +947,55 @@ class DiscoveryRunner:
 
         try:
             response = self._planner.chat(messages, temperature=0.2)
-            self._accumulate_tokens(response)
-            text = response.content.strip()
-
-            if text.startswith("```"):
-                lines = text.split("\n")
-                text = "\n".join(l for l in lines if not l.strip().startswith("```"))
-
-            data = json.loads(text)
-
-            # Sanitize N/A values from synthesis output
-            recs = data.get("recommendations", [])
-            for rec in recs:
-                if "size" in rec:
-                    rec["size"] = _sanitize_na(rec["size"])
-
-            plan = DiscoveryPlan(
-                summary=data.get("summary", ""),
-                total_reclaimable=_sanitize_na(data.get("total_reclaimable", "")),
-                recommendations=recs,
-                findings=findings,
-            )
-
-            logger.info(
-                "[Discovery] Synthesis complete — %d recommendations, %s reclaimable",
-                len(plan.recommendations),
-                plan.total_reclaimable,
-            )
-            return plan
-
-        except (json.JSONDecodeError, Exception) as exc:
+        except Exception as exc:
             logger.warning("[Discovery] Synthesis failed: %s", exc)
-            # Fallback: return a basic plan from raw findings
-            return DiscoveryPlan(
-                summary=f"Synthesis failed ({exc}). Raw findings attached.",
-                findings=findings,
-            )
+            return self._synthesis_fallback(findings, extra_context, exc)
+
+        self._accumulate_tokens(response)
+        data = _loads_model_json(response.content) or _loads_model_json(response.thinking or "")
+        if data is None:
+            excerpt = (response.content or "").strip().replace("\n", " ")[:180]
+            logger.warning("[Discovery] Synthesis reply was not JSON: %s", excerpt or "(empty)")
+            return self._synthesis_fallback(findings, extra_context, "reply was not JSON")
+
+        recs = data.get("recommendations") or []
+        if not isinstance(recs, list):
+            recs = []
+        recs = [rec for rec in recs if isinstance(rec, dict)]
+        for rec in recs:
+            if isinstance(rec, dict) and "size" in rec:
+                rec["size"] = _sanitize_na(rec["size"])
+
+        summary = data.get("summary", "")
+        if not isinstance(summary, str):
+            summary = str(summary or "")
+        plan = DiscoveryPlan(
+            summary=summary,
+            total_reclaimable=_sanitize_na(data.get("total_reclaimable", "")),
+            recommendations=recs,
+            findings=findings,
+        )
+
+        logger.info(
+            "[Discovery] Synthesis complete — %d recommendations, %s reclaimable",
+            len(plan.recommendations),
+            plan.total_reclaimable,
+        )
+        return plan
+
+    def _synthesis_fallback(
+        self,
+        findings: list[AreaFinding],
+        extra_context: str | None,
+        exc: BaseException | str,
+    ) -> DiscoveryPlan:
+        """Plan that still shows the output already collected."""
+        report = _collected_output(findings, extra_context)
+        return DiscoveryPlan(
+            summary=f"Synthesis failed ({exc}).",
+            findings=findings,
+            raw_report=report,
+        )
 
     # -- Phase 4: Execution -------------------------------------------------
 

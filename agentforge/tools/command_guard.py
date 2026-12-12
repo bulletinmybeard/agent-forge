@@ -33,7 +33,12 @@ from typing import TYPE_CHECKING
 from chalkbox.logging.bridge import get_logger
 
 from agentforge.client import AIClient
-from agentforge.config import get_config
+from agentforge.config import (
+    get_config,
+    get_request_effort,
+    get_request_provider_override,
+    get_request_role_override_map,
+)
 
 if TYPE_CHECKING:
     pass
@@ -146,6 +151,15 @@ def _get_model() -> str:
     return cfg.get("model", "")
 
 
+def _guard_client_key() -> tuple:
+    """Current request effort, provider override, and role map."""
+    role_map = get_request_role_override_map()
+    roles = None
+    if role_map:
+        roles = tuple(sorted((str(key), str(value)) for key, value in role_map.items()))
+    return (get_request_effort(), get_request_provider_override(), roles)
+
+
 # ---------------------------------------------------------------------------
 # Classification prompt
 # ---------------------------------------------------------------------------
@@ -171,7 +185,8 @@ class CommandGuard:
 
     def __init__(self, model: str = "") -> None:
         self._model_override = model or _get_model()
-        self._client = None  # lazy init — holds an AIClient
+        self._client = None  # lazy; dropped when effort, provider, or role map changes
+        self._client_key: tuple | None = None
         self.last_source: str = ""  # "fast-path", "llm", or "fail-open"
 
     def _get_client(self):
@@ -182,17 +197,26 @@ class CommandGuard:
         Past versions set max_tokens=5 directly on the profile, which silently
         capped every other consumer (planner, agent, etc.) at 5 output tokens.
         We use dataclasses.replace to clone with the guard's overrides.
+
+        The client is rebuilt when the request effort, provider override, or
+        role map differs from the values used to build the cached one. `fast`
+        inherits a tier the effort maps rewrite, so a later classify must not
+        keep the first session's model.
         """
-        if self._client is None:
-            shared = get_config().get_profile("fast")
-            guard_profile = dataclasses.replace(
-                shared,
-                max_tokens=5,  # guard returns one word — cap tight
-                temperature=0.0,
-                model=self._model_override or shared.model,
-            )
-            self._client = AIClient(profile=guard_profile)
-        return self._client
+        key = _guard_client_key()
+        cached = getattr(self, "_cached_client", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        shared = get_config().get_profile("fast")
+        guard_profile = dataclasses.replace(
+            shared,
+            max_tokens=5,  # guard returns one word — cap tight
+            temperature=0.0,
+            model=self._model_override or shared.model,
+        )
+        client = AIClient(profile=guard_profile)
+        self._cached_client = (key, client)
+        return client
 
     def classify(self, command: str) -> str:
         """Classify a command as DESTRUCTIVE, SUDO, or SAFE.

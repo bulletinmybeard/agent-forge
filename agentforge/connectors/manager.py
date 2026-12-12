@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.iterations import iteration_cap
 from web.server.database.models import _iso
 
 from . import ConnectorRegistry
@@ -447,7 +448,7 @@ class ConnectionManager:
             "description": f"{plugin.display_name} -- {conn['label']}",
             "profile": "cloud-heavy",
             "tools": tool_names + _CONNECTOR_EXTRA_TOOLS,
-            "max_iterations": 15,
+            "max_iterations": iteration_cap("connector"),
             "aliases": aliases,
             "prompt_text": self._build_prompt(plugin, conn, account_email),
             "no_history": True,
@@ -497,7 +498,7 @@ class ConnectionManager:
                 "description": f"Connected account -- {account_identifier} ({', '.join(product_names)})",
                 "profile": "cloud-heavy",
                 "tools": build_account_tools(members, self._tool_names, _CONNECTOR_EXTRA_TOOLS),
-                "max_iterations": 15,
+                "max_iterations": iteration_cap("connector"),
                 "aliases": build_account_aliases(account_identifier, members),
                 "prompt_text": build_account_prompt(account_identifier, product_names),
                 "no_history": True,

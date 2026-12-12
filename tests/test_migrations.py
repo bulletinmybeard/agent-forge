@@ -16,7 +16,7 @@ from web.server.database.migrate import (
 )
 from web.server.database.models import Base
 
-CHAT_HEAD = "009_user_instructions"
+CHAT_HEAD = "011_session_effort"
 PROMPT_LAB_HEAD = "001_pl_baseline"
 
 
@@ -36,6 +36,20 @@ def test_upgrade_empty_chat_db_creates_schema(tmp_path: Path):
     assert "canvas_items" in tables
     assert "alembic_version" in tables
     assert "schema_migrations" in tables
+
+
+def test_upgrade_empty_chat_db_has_nullable_effort(tmp_path: Path):
+    db = tmp_path / "effort.db"
+    upgrade(db, database="chat")
+
+    engine = create_engine(f"sqlite:///{db}", poolclass=NullPool)
+    try:
+        columns = {column["name"]: column for column in inspect(engine).get_columns("chat_sessions")}
+    finally:
+        engine.dispose()
+
+    assert "effort" in columns
+    assert columns["effort"]["nullable"] is True
 
 
 def test_schema_migrations_records_filenames(tmp_path: Path):
@@ -131,6 +145,8 @@ def test_history_includes_chat_revisions():
     assert "007_user_resources" in revs
     assert "008_impersonation" in revs
     assert "009_user_instructions" in revs
+    assert "010_session_workdir" in revs
+    assert "011_session_effort" in revs
 
 
 def test_upgrade_from_008_adds_user_instructions(tmp_path: Path):

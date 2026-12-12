@@ -41,7 +41,7 @@ from chalkbox.logging.bridge import get_logger
 
 from agentforge.typing_utils import PlaywrightWaitUntil, as_playwright_wait
 
-from .page_text import clip_page, html_to_markdown, looks_like_html, truncation_line
+from .page_text import clip_page, focus_page, html_to_markdown, looks_like_html, truncation_line
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -454,9 +454,9 @@ def _sidecar_body(sidecar: dict) -> str:
     return body
 
 
-def _format_sidecar_response(url: str, sidecar: dict, max_chars: int) -> str:
+def _format_sidecar_response(url: str, sidecar: dict, max_chars: int, query: str = "") -> str:
     """Shape the sidecar's /extract response to match the local renderer's output."""
-    body, truncated = clip_page(_sidecar_body(sidecar), max_chars)
+    body, truncated = clip_page(focus_page(_sidecar_body(sidecar), query), max_chars)
 
     parts: list[str] = [
         f"Source: {url}  (rendered via scraper sidecar — Firefox + stealth)",
@@ -490,6 +490,8 @@ def _format_sidecar_response(url: str, sidecar: dict, max_chars: int) -> str:
         "web_fetch_rendered launches a real headless browser, waits for JS to "
         "execute, and returns the article as markdown. Nav, footer, and scripts "
         "are removed. Detected technologies and links are included. "
+        "query (optional) keeps the heading sections that mention that text. "
+        "Omit it for the whole article. "
         "wait_for options: 'load' (DOM ready), 'domcontentloaded' (faster, less JS), "
         "'networkidle' (all async requests settled — most thorough, use for SPAs). "
         "Use 'networkidle' when checking for analytics tags or lazy-loaded content."
@@ -497,6 +499,7 @@ def _format_sidecar_response(url: str, sidecar: dict, max_chars: int) -> str:
 )
 def web_fetch_rendered(
     url: str,
+    query: str = "",
     wait_for: str = "networkidle",
     timeout: int = 30,
     max_chars: int = _DEFAULT_WEB_RENDER_MAX_CHARS,
@@ -509,6 +512,7 @@ def web_fetch_rendered(
     would return an empty shell.
 
     url:       Full URL to fetch (must start with http:// or https://)
+    query:     Optional focus. Keep the heading sections that mention this text. Omit it for the whole article.
     wait_for:  When to consider the page ready:
                  'networkidle'      — wait until no network requests for 500ms (default, best for SPAs)
                  'load'             — wait for the load event
@@ -552,7 +556,7 @@ def web_fetch_rendered(
             url[:60],
             len((sidecar_response.get("content") or "")),
         )
-        return _format_sidecar_response(url, sidecar_response, max_chars)
+        return _format_sidecar_response(url, sidecar_response, max_chars, query)
 
     # Fallback: local Playwright. Useful for CLI / test contexts where the
     # sidecar isn't running. Real production paths go through the sidecar.
@@ -617,7 +621,7 @@ def web_fetch_rendered(
         parts.append("")
 
     # Body text
-    text, truncated = clip_page(result["text"], max_chars)
+    text, truncated = clip_page(focus_page(result["text"], query), max_chars)
 
     parts.append("## Page content")
     parts.append(text)

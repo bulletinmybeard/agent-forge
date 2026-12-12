@@ -133,6 +133,7 @@ class OllamaBackend(Backend):
         for chunk in stream:
             yield {
                 "content": chunk.message.content or "",
+                "thinking": getattr(chunk.message, "thinking", None) or "",
                 "done": getattr(chunk, "done", False),
                 "raw": chunk,
             }
@@ -152,6 +153,7 @@ class OllamaBackend(Backend):
         async for chunk in stream:
             yield {
                 "content": chunk.message.content or "",
+                "thinking": getattr(chunk.message, "thinking", None) or "",
                 "done": getattr(chunk, "done", False),
                 "raw": chunk,
             }

@@ -29,6 +29,23 @@ def test_unknown_at_prefix_is_not_pinned():
     assert pinned_client_mode("afemail", None, None, "@not-a-mode hello") is None
 
 
+def test_cli_source_pins_agent():
+    assert pinned_client_mode("cli", None, None, "check the compose files") == "agent"
+    assert pinned_client_mode(" CLI ", None, None, "check the compose files") == "agent"
+
+
+def test_cli_same_prefix_stays_pinned():
+    assert pinned_client_mode("cli", "agent", None, "@agent check the compose files") == "agent"
+
+
+def test_cli_builtin_prefix_wins():
+    assert pinned_client_mode("cli", "web_search", None, "@search latest traefik") is None
+
+
+def test_cli_custom_alias_wins():
+    assert pinned_client_mode("cli", None, "custom:notes", "@notes tomorrow") is None
+
+
 def test_other_sources_are_not_pinned():
     assert pinned_client_mode("web", None, None, _QUESTION) is None
     assert pinned_client_mode(None, None, None, _QUESTION) is None

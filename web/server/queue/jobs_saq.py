@@ -25,6 +25,7 @@ import time
 
 import httpx
 
+from agentforge.config import set_request_tinker, set_request_workdir, unpack_effort_override
 from app.models.knowledge import CreateEntryRequest
 from app.services.knowledge_service import knowledge_service
 from web.server.identity import reset_current_user, set_current_user
@@ -390,6 +391,11 @@ async def _run_agent_job_saq(
             raise  # let SAQ's retry semantics decide
 
 
+def apply_job_effort(overrides: dict | None) -> None:
+    """Pop ``_effort`` and set the worker request effort. A missing value clears it."""
+    unpack_effort_override(overrides)
+
+
 async def _execute_agent_job(
     ctx: dict,
     job_id: str,
@@ -458,6 +464,12 @@ async def _execute_agent_job(
                 session_id,
             )
 
+    # The session's folder rides in the payload like the provider override. Kept in
+    # overrides (not popped) so _run_agent can read it again in its own context.
+    set_request_workdir((overrides or {}).get("_session_workdir"))
+    # Same bridge for Tinker: off when the session's client can't render the blocks.
+    set_request_tinker(bool((overrides or {}).get("_tinker", True)))
+
     if overrides and "_provider_override" in overrides:
         _po = overrides.pop("_provider_override") or None
         set_request_provider_override(_po)
@@ -481,6 +493,8 @@ async def _execute_agent_job(
     # computed {role: concrete} map into overrides["_role_override_map"]; apply
     # it here so the worker's profile resolution honours it. Pop so it doesn't
     # leak to the runner as an unknown override key.
+    # Pop _effort before the role map. get_profile overlays that map on the effort map.
+    apply_job_effort(overrides)
     if overrides and "_role_override_map" in overrides:
         _rom = overrides.pop("_role_override_map") or None
         set_request_role_override_map(_rom)
@@ -733,6 +747,7 @@ async def execute_tool_saq(
     knowledge_collection: str | None = None,
     allowed_tools: list[str] | None = None,
     user_id: str | None = None,
+    workdir: str | None = None,
 ) -> str | dict:
     """Execute a single cross-dispatched tool call.
 
@@ -792,8 +807,9 @@ async def execute_tool_saq(
     # own provider and can't clobber one another's.
 
     provider_token = None
-    # to_thread copies the current context, so the tool sees this user.
+    # to_thread copies the current context, so the tool sees this user and folder.
     user_token = set_current_user(user_id) if user_id else None
+    set_request_workdir(workdir)
     if session_id:
         from web.server.queue.jobs_common import WorkerSecretProvider
 
