@@ -119,6 +119,8 @@ All of these are gitignored; copy them from the committed `*.example.yaml` templ
 Environment variables override matching keys (`OLLAMA_HOST`, `DEEPINFRA_API_KEY`, `AGENTFORGE_PROVIDER`, ...).
 Optional prompt refinement (rewrite the opening prompt for clarity before it runs) is off by default — see `prompt_refinement` in `config.yaml` and [docs/modes.md](docs/modes.md#prompt-refinement-optional).
 
+Size and count caps are config, not code. `tool_output:` caps a single tool result per run type (`0` = no cap; a custom agent can set its own `max_tool_output`). `limits:` covers history, file, web, mail, cache, and log caps. Both live in `framework-config.yaml`; a restart applies changes.
+
 ### Provider profiles
 
 Copy the providers you actually use:

@@ -72,7 +72,9 @@ ai:
     # --- RAG refiner profiles (query_refiner / response_refiner via AIClient).
     #     Sampling + JSON mode live here so the refiners stay provider-portable.
     query-refiner:  { profile: light, temperature: 0.1, max_tokens: 256, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, extra_body: { format: json } }
-    answer-refiner: { profile: heavy, temperature: 0.2, max_tokens: 2048, top_p: 0.9, top_k: 40, repeat_penalty: 1.1 }
+    # Chat + RAG answer step. A thinking model spends a small max_tokens on the
+    # reasoning trace and returns empty content, so keep it high and turn thinking off.
+    answer-refiner: { profile: heavy, temperature: 0.2, max_tokens: 16000, parse_thinking: false, top_p: 0.9, top_k: 40, repeat_penalty: 1.1, extra_body: { think: false } }
     # Prompt refiner — rewrites the user's opening prompt (grammar/clarity/facts)
     #   before the model runs, when prompt_refinement.enabled is set in config.yaml.
     input-refiner:  { profile: light, temperature: 0.1, max_tokens: 2048, top_p: 0.9, top_k: 40, repeat_penalty: 1.1 }
@@ -222,6 +224,71 @@ iterations:
   film_recommend: 0          # film_recommend_ai inner loop
   connector: 0               # a connected-account agent
   custom_agent: 0            # custom agent that omits max_iterations
+
+# Cap on ONE tool result (chars) before it is fed back to the model. Anything
+# longer is cut with a "[... truncated N characters ...]" note, and the model
+# then reports the list as incomplete. 0 means no cap. A missing key falls back
+# to `default`. A custom agent can override its own cap with `max_tool_output`
+# in custom_agents*.yaml. @research uses research.max_tool_output below.
+tool_output:
+  default: 64000             # AgentLoop() when the caller passes none, and any key not set below
+  agent: 64000               # @agent (supersedes agent.max_tool_output in config.yaml)
+  logs: 12000                # @logs
+  sql: 32000                 # @sql (sql_extract_schema returns 12-26K on large databases)
+  custom_agent: 64000        # custom agents that omit max_tool_output
+
+# Other size and count limits. 0 means no limit. A missing key keeps the
+# built-in default shown here. Restart the server after a change.
+limits:
+  history_tokens: 3000               # follow-up context budget (4 chars per token)
+  history_turns: 10                  # older turns added on top of the most recent ones
+  history_user_msg_chars: 800        # one earlier user message, cut at this size
+  history_assistant_msg_chars: 1500  # one earlier assistant reply, cut at this size
+  worker_history_msg_chars: 1500     # same, for worker-run modes (client can raise it per request)
+  read_file_chars: 50000             # read_file tool
+  data_output_chars: 15000           # data tools (CSV/JSON summaries)
+  test_output_chars: 15000           # testing tools
+  cli_raw_output_chars: 3000         # raw CLI output kept when no summary tool exists
+  # Tool and connector output
+  http_response_chars: 8000          # http/curl style tool response body
+  git_diff_chars: 6000               # git diff tool
+  git_full_diff_chars: 8000          # full-diff variant
+  gitlab_output_lines: 200           # one gitlab tool result, in lines
+  redis_value_chars: 10000           # one redis value
+  grep_results: 50                   # grep_text default max_results
+  action_output_chars: 100000        # action tool output
+  web_fetch_chars: 8000              # web_fetch default size (a provider's fetch_max_chars wins)
+  web_fetch_chars_max: 64000         # largest size a caller may ask web_fetch for
+  gmail_body_chars: 8000             # gmail_get_thread / gmail_get_message default
+  drive_read_chars: 50000            # drive_read_file default
+  mail_body_chars: 12000             # mail tool body default
+  mail_body_chars_max: 50000         # largest body a caller may ask for
+  mail_write_chars: 2000000          # largest text a mail write tool accepts
+  putio_walk_max_items: 20000        # put.io recursive walk stops after this many items
+  putio_empty_folder_preview: 500    # empty-folder preview list
+  # Review, builder, schedulers
+  review_body_chars: 80000           # @review body sent to the model
+  review_diff_bytes: 400000          # @review diff budget
+  builder_file_bytes: 2000000        # builder apply skips files above this
+  scheduler_output_chars: 50000      # scheduled command output kept
+  # Memory, stores, logs
+  summary_result_chars: 2000         # tool result excerpt in summaries
+  refiner_chunk_chars: 1500          # one search chunk in the response refiner
+  tool_cache_entry_chars: 50000      # results above this are not cached
+  result_store_entry_chars: 100000   # one stored result
+  loki_log_lines: 2000               # Loki query line limit
+  default_context_tokens: 131072     # assumed context window when a model reports none
+  classifier_audit_entries: 50000
+  audit_log_entries: 50000
+  memory_embed_query_chars: 800      # query part of a conversation-memory embedding
+  memory_embed_response_chars: 1200  # response part of that embedding
+  memory_store_response_chars: 1500  # response text stored with a memory
+  fact_response_chars: 1200          # response text given to fact extraction
+  db_run_output_chars: 50000         # stored scheduler run output
+  db_run_error_chars: 10000
+  db_content_chars: 1000000
+  db_check_text_chars: 10000         # stored monitor check diff / error
+  job_output_chars: 10000            # queued job output kept
 
 # @review specialist fan-out concurrency (style / profiles live in config.yaml)
 review:

@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-xx-xx
+
+### Added
+
+- **`tool_output:` block** (`framework-config.yaml`, overridden by `config.yaml`). Caps a tool result per run type: `default`, `agent`, `logs`, `sql`, `custom_agent`. `0` means no cap. Lookup order is `tool_output.<key>`, then `tool_output.default`, then the built-in value. A custom agent's own `max_tool_output` wins. Helpers live in `agentforge/tool_output.py`
+- **`limits:` block** (`framework-config.yaml`). The size and count caps that were hardcoded in tool and server code now read from it (`agentforge/limits.py`). `0` or a negative value means no limit. Covers history trimming (`history_turns`, `history_tokens`, `history_*_msg_chars`), file, data, test, CLI, HTTP, git, GitLab, Redis, web fetch, Gmail, Drive and mail bodies, put.io walks, review and builder inputs, scheduler and job output, caches and the result store, audit and classifier logs, Loki lines, memory and fact extraction, and the default context size. Every default equals the previous hardcoded value. Several values are read at import, so a change needs a server restart
+- `scripts/deploy-remote-local-build.sh`: same flow as `deploy-remote.sh`, but the images are built locally for the remote's platform, copied with `docker save | gzip | scp`, and loaded with `docker load`. The remote runs `up -d --no-build`
+
+### Changed
+
+- **`@cloud` and custom agents.** `_run_custom_agent` took a fixed 12000-character tool output cap and ignored `agent.max_tool_output`. It now uses `tool_output.custom_agent` (64000 by default), or the agent's own `max_tool_output`. `@cloud` sets `0`. `@logs`, `@sql`, and `@agent` read `tool_output.logs`, `.sql`, and `.agent` (12000, 32000, 64000)
+- **`AgentLoop`** takes its default cap from `tool_output.default`. Clipping only runs when the cap is above `0`
+- **`putio_list_files`** returns compact JSON without `parent_id` per item. A 169-item folder fits in about a third of the characters. `putio_empty_folder_preview` and `putio_walk_max_items` come from `limits`
+- Update locked dependencies (`poetry.lock`)
+
+### Fixed
+
+- **`@cloud`.** Listing a large put.io folder no longer stops after about 50 items with `[... truncated N characters ...]`. The root folder (169 items) now comes back complete at every effort level
+
 ## [0.22.0] - 2026-12-12
 
 ### Changed

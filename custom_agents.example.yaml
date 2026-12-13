@@ -30,6 +30,10 @@
 #                   iterations.custom_agent in framework-config.yaml.
 #                   0 means no cap.
 #
+# max_tool_output:  Cap (chars) on one tool result for this agent. Omit it to use
+#                   tool_output.custom_agent in framework-config.yaml.
+#                   0 means no cap (e.g., an agent that lists 150+ items).
+#
 # iter_timeout:     Per-iteration model call timeout in seconds (default: 300).
 #                   Increase for agents that read many large files or work with
 #                   very long contexts.  120 is the AgentLoop hard-coded default
