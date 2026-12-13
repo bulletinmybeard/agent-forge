@@ -22,6 +22,7 @@ Usage::
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import os
 import platform
@@ -243,7 +244,7 @@ def prefix_line_numbers(text: str, start_line: int = 1) -> str:
 @tool
 def read_file(
     path: str,
-    max_chars: int = 50_000,
+    max_chars: int = _cfg_limit("read_file_chars", 50_000),
     offset: int = 0,
     limit: int = 0,
 ) -> str:
@@ -269,7 +270,7 @@ def read_file(
     # Coerce — models sometimes pass floats like 1.0 instead of 1
     offset = int(float(offset)) if offset else 0
     limit = int(float(limit)) if limit else 0
-    max_chars = int(float(max_chars)) if max_chars else 50_000
+    max_chars = int(float(max_chars)) if max_chars else _cfg_limit("read_file_chars", 50_000)
 
     try:
         p = Path(path).expanduser().resolve()
@@ -353,7 +354,7 @@ def _ensure_icloud_downloaded(path: Path) -> None:
         pass  # best-effort
 
 
-def _read_pdf(path: Path, max_chars: int = 50_000) -> str:
+def _read_pdf(path: Path, max_chars: int = _cfg_limit("read_file_chars", 50_000)) -> str:
     """Extract text from a PDF file using pdfplumber.
 
     Returns page-separated text with table detection.
@@ -1092,7 +1093,7 @@ def dir_size(path: str) -> str:
 
 
 @tool
-def grep_text(path: str, pattern: str, recursive: bool = True, max_results: int = 50) -> str:
+def grep_text(path: str, pattern: str, recursive: bool = True, max_results: int = _cfg_limit("grep_results", 50)) -> str:
     """Search for a text string inside local files (case-insensitive).
 
     When to use: Find where a specific string, function name, variable, or

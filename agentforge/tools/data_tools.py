@@ -30,6 +30,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..limits import limit
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
-MAX_OUTPUT_CHARS = 15_000
+MAX_OUTPUT_CHARS = limit("data_output_chars", 15_000)
 
 # ---------------------------------------------------------------------------
 # Helpers

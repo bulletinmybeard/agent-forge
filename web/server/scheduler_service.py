@@ -18,6 +18,7 @@ Architecture:
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import logging
 import subprocess
@@ -46,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 # Maximum output stored per run (chars).  Prevents a single noisy job from
 # bloating the DB.
-_MAX_OUTPUT_CHARS = 50_000
+_MAX_OUTPUT_CHARS = _cfg_limit("scheduler_output_chars", 50_000)
 
 # Command execution timeout — matches the global 10-minute floor.
 _COMMAND_TIMEOUT = 600

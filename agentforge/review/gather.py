@@ -1,6 +1,7 @@
 """Deterministic git + file gather for @review. No LLM."""
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import os
 import subprocess
@@ -71,7 +72,7 @@ def gather_review_context(
     target: str,
     *,
     instruction: str = "Review all current and unpushed changes",
-    max_bytes: int = 400_000,
+    max_bytes: int = _cfg_limit("review_diff_bytes", 400_000),
 ) -> ReviewGather:
     cwd = target if target and os.path.isdir(target) else None
     branch = _git("git branch --show-current", cwd)

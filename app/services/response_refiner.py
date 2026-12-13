@@ -10,6 +10,7 @@ tailored prompt. Falls back to a generic prompt for unknown types
 or mixed-source results.
 """
 
+from agentforge.limits import limit as _cfg_limit
 import logging
 import re
 from collections import Counter
@@ -476,7 +477,7 @@ def _trim_sql_text(text: str) -> str:
 
 
 # Maximum characters per individual chunk text block.
-MAX_TEXT_CHARS = 1500
+MAX_TEXT_CHARS = _cfg_limit("refiner_chunk_chars", 1500)
 
 
 def _build_result_section(result: dict, index: int) -> str:

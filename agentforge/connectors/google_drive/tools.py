@@ -1,6 +1,7 @@
 """Google Drive tool factory — creates tool callables bound to a specific connection."""
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 from collections.abc import Callable
@@ -16,7 +17,7 @@ logger = get_logger(__name__)
 
 _DRIVE_BASE = "https://www.googleapis.com/drive/v3"
 _REQUEST_TIMEOUT = 20
-_DEFAULT_MAX_CHARS = 50_000
+_DEFAULT_MAX_CHARS = _cfg_limit("drive_read_chars", 50_000)
 
 
 def create_drive_tools(

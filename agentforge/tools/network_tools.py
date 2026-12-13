@@ -14,6 +14,7 @@ Usage::
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import ipaddress
 import os
@@ -432,7 +433,7 @@ def curl_fetch(url: str, headers_only: bool = False) -> str:
         return output
 
     # Truncate large responses to avoid flooding the context
-    max_chars = 8000
+    max_chars = _cfg_limit("http_response_chars", 8000)
     if len(output) > max_chars:
         # Try to preserve the CURL_META footer
         meta_marker = "---CURL_META---"

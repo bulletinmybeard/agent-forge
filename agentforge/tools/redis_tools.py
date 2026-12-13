@@ -19,6 +19,7 @@ Usage::
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import logging
 import os
@@ -290,7 +291,7 @@ def _action_get(key: str) -> str:
         "Value",
     ]
 
-    max_display = 10_000
+    max_display = _cfg_limit("redis_value_chars", 10_000)
 
     try:
         if ktype == "string":

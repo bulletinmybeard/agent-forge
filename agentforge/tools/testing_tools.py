@@ -32,6 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..limits import limit
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_MAX_OUTPUT = 15_000
+_MAX_OUTPUT = limit("test_output_chars", 15_000)
 
 # ---------------------------------------------------------------------------
 # test_runner — framework detection

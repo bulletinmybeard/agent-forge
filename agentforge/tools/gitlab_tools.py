@@ -20,6 +20,7 @@ Usage::
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 import os
@@ -919,7 +920,7 @@ def gitlab_merge_request_changes(project: str, mr_iid: int) -> str:
         ]
 
         total_lines = 0
-        max_lines = 200  # cap total output
+        max_lines = _cfg_limit("gitlab_output_lines", 200)
 
         for c in changes:
             if total_lines > max_lines:

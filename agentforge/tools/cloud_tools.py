@@ -21,6 +21,7 @@ Usage::
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 import os
@@ -123,7 +124,7 @@ def _fmt_size(size_bytes: int) -> str:
     return f"{size:.1f} PB"
 
 
-def _fmt_putio_file(f: dict) -> dict:
+def _fmt_putio_file(f: dict, include_parent: bool = True) -> dict:
     """Format a Put.io file dict into a clean summary.
 
     Keeps the JSON compact so large folders (200+ items) fit inside the
@@ -134,14 +135,17 @@ def _fmt_putio_file(f: dict) -> dict:
     """
     size = f.get("size", 0)
     file_id = f.get("id")
-    return {
+    out = {
         "id": file_id,
         "name": f.get("name", ""),
         "type": f.get("file_type", ""),
         "size": _fmt_size(size),
-        "parent_id": f.get("parent_id"),
-        "created_at": f.get("created_at", ""),
     }
+    # A one-level listing already reports parent_id once at the top.
+    if include_parent:
+        out["parent_id"] = f.get("parent_id")
+    out["created_at"] = f.get("created_at", "")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +296,8 @@ def putio_list_files(
         if limit and len(all_files) > limit:
             all_files = all_files[:limit]
 
-        files_out = [_fmt_putio_file(f) for f in all_files]
+        files_out = [_fmt_putio_file(f, include_parent=False) for f in all_files]
+        # Compact separators, no indent: ~40% fewer characters than indent=2.
         return json.dumps(
             {
                 "status": "ok",
@@ -302,7 +307,8 @@ def putio_list_files(
                 "more_pages_available": bool(cursor) and pages >= _MAX_PAGES,
                 "files": files_out,
             },
-            indent=2,
+            separators=(",", ":"),
+            ensure_ascii=False,
         )
     except ValueError as e:
         return json.dumps({"status": "error", "error": str(e)})
@@ -443,7 +449,7 @@ def putio_list_recursive(
     not a valid invocation (these are tool functions, not CLI binaries).
     """
     _DEPTH_HARD_STOP = 50
-    _ITEM_HARD_STOP = 20000
+    _ITEM_HARD_STOP = _cfg_limit("putio_walk_max_items", 20000)
 
     try:
         try:
@@ -792,7 +798,7 @@ def putio_delete_empty_folders(
         or a note that this was a preview.
     """
     _DEPTH_HARD_STOP = 50
-    _ITEM_HARD_STOP = 20000
+    _ITEM_HARD_STOP = _cfg_limit("putio_walk_max_items", 20000)
 
     try:
         try:
@@ -909,7 +915,7 @@ def putio_delete_empty_folders(
                         "walk_errors": len(walk_errors),
                         "truncated": truncated,
                     },
-                    "folders": empty[:500],  # cap at 500 in preview
+                    "folders": empty[: _cfg_limit("putio_empty_folder_preview", 500)],
                     "note": (
                         "Preview only - nothing was deleted. To delete, re-run "
                         "with dry_run=False. The first 500 candidates are listed; "

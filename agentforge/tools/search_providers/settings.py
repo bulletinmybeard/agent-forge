@@ -8,6 +8,7 @@ deprecation warning once per key.
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 from typing import Any
 
@@ -19,7 +20,7 @@ logger = get_logger(__name__)
 
 DEFAULT_MAX_RESULTS = 5
 MAX_RESULTS_CAP = 20
-DEFAULT_FETCH_MAX_CHARS = 8000
+DEFAULT_FETCH_MAX_CHARS = _cfg_limit("web_fetch_chars", 8000)
 
 # Root keys that only ever meant one provider (the pre-split Ollama key).
 _LEGACY_ROOT_KEYS: dict[str, set[str]] = {

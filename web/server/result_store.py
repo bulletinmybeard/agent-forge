@@ -37,6 +37,7 @@ Usage:
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import logging
 import os
@@ -47,7 +48,7 @@ from app.config import settings as _af_settings
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SESSION_TTL = 1800  # 30 minutes
-_DEFAULT_MAX_ENTRY_SIZE = 100_000  # 100KB per entry
+_DEFAULT_MAX_ENTRY_SIZE = _cfg_limit("result_store_entry_chars", 100_000)  # 100KB per entry
 _DEFAULT_LABEL_TRUNCATE = _af_settings.memory.result_store_label_truncate  # max label length
 
 # Tools that should auto-store their results when called

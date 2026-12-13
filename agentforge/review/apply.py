@@ -1,6 +1,7 @@
 """Promote apply-from-review follow-ups to @agent with the review + repo path."""
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 import os
@@ -34,7 +35,7 @@ _DOC_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-_REVIEW_BODY_MAX = 80_000
+_REVIEW_BODY_MAX = _cfg_limit("review_body_chars", 80_000)
 
 
 @dataclass

@@ -1,6 +1,7 @@
 """Gmail tool factory — creates tool callables bound to a specific connection."""
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import base64
 import json
@@ -19,7 +20,7 @@ logger = get_logger(__name__)
 
 _GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1"
 _REQUEST_TIMEOUT = 20
-_DEFAULT_BODY_MAX_CHARS = 8_000
+_DEFAULT_BODY_MAX_CHARS = _cfg_limit("gmail_body_chars", 8_000)
 
 
 # ---------------------------------------------------------------------------

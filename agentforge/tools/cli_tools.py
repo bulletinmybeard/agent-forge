@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from chalkbox.logging.bridge import get_logger
 
+from ..limits import limit
 from .filesystem import _get_ignored_dirs
 from .registry import tool
 
@@ -637,7 +638,7 @@ def ytdlp_info(url: str) -> str:
             return summary
 
     # Return raw (truncated) JSON if jq not available
-    return output[:3000]
+    return output[: limit("cli_raw_output_chars", 3000)]
 
 
 @tool

@@ -7,6 +7,7 @@ apart.
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 import re
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
     from .database.models import ChatMessage
 
 # Per-message ceiling so one huge result can't crowd out the rest of the prompt.
-_MAX_RESULT_CHARS = 2000
+_MAX_RESULT_CHARS = _cfg_limit("summary_result_chars", 2000)
 
 DEFAULT_MAX_ENTRIES = 60
 

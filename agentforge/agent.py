@@ -47,6 +47,7 @@ from .client import AIClient, ChatResponse, add_model_used, profile_display_labe
 from .config import get_config
 from .context import PipelineContext
 from .iterations import UNSET_CAP, UnsetCap, iteration_cap
+from .tool_output import tool_output_cap
 from .tools import ToolRegistry
 from .tools.registry import submit_with_context
 
@@ -407,7 +408,10 @@ class AgentLoop:
         self._verbose = verbose
         self._cancel_event = cancel_event
         self._iter_timeout = iter_timeout or 600
-        self._max_tool_output = max_tool_output or 16_000
+        # None: tool_output.default from framework-config.yaml. 0 or less: no cap.
+        self._max_tool_output = (
+            tool_output_cap("default") if max_tool_output is None else max(0, int(max_tool_output))
+        )
         self._max_tool_calls = max_tool_calls if max_tool_calls and max_tool_calls > 0 else None
         # One reminder to wrap up after this many tool calls; max_tool_calls is the hard stop.
         self._tool_call_nudge = tool_call_nudge if tool_call_nudge and tool_call_nudge > 0 else None
@@ -1650,7 +1654,7 @@ class AgentLoop:
             for tr in tool_results:
                 output = tr["result"]
                 # Page tools cut on a heading. Other tools keep the file-search hint.
-                if len(output) > self._max_tool_output:
+                if self._max_tool_output > 0 and len(output) > self._max_tool_output:
                     output = clip_tool_output(tr["name"], output, self._max_tool_output)
                     logger.debug(
                         "[Agent] Tool '%s' output truncated: %d → %d chars",

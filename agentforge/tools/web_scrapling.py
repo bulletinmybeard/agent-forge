@@ -10,6 +10,7 @@ A missing install returns an error string instead of breaking registration.
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 from typing import TYPE_CHECKING, Any
@@ -35,8 +36,8 @@ except ImportError:  # scrapling[rag] not installed
 
 logger = get_logger(__name__)
 
-_DEFAULT_MAX_CHARS = 8000
-_MAX_CHARS_CAP = 64_000
+_DEFAULT_MAX_CHARS = _cfg_limit("web_fetch_chars", 8000)
+_MAX_CHARS_CAP = _cfg_limit("web_fetch_chars_max", 64_000)
 _FETCH_TIMEOUT = 20
 _FETCH_RETRIES = 2
 

@@ -59,6 +59,8 @@ from agentforge.config import (
 )
 from agentforge.connectors._account import account_slug, label_slug
 from agentforge.iterations import configured_cap, iteration_cap, parse_iteration_cap
+from agentforge.limits import limit as _limit
+from agentforge.tool_output import configured_tool_output, tool_output_cap
 from agentforge.tools.registry import submit_with_context
 from agentforge.tools.search_providers import describe_search_route
 from agentforge.tools.system import context_for_shell, publish_host_context
@@ -374,6 +376,8 @@ async def _emit_file_diff_events(
 
 
 # --- Regex helpers for parsing diff_files output ---
+_EXT_MARK_TAG_RE = re.compile(r"</?mark\b[^>]*>", re.IGNORECASE)
+
 _DIFF_HEADER_RE = re.compile(
     r"^Diff:\s+(\S+)\s+vs\s+(\S+)",
     re.MULTILINE,
@@ -4069,7 +4073,10 @@ def _truncate_history_messages(
     out: list[dict[str, str]] = []
     for msg in messages:
         content = msg.get("content", "") or ""
-        cap = _HISTORY_ASSISTANT_MSG_CAP_CHARS if msg.get("role") == "assistant" else _HISTORY_USER_MSG_CAP_CHARS
+        if msg.get("role") == "assistant":
+            cap = _limit("history_assistant_msg_chars", _HISTORY_ASSISTANT_MSG_CAP_CHARS)
+        else:
+            cap = _limit("history_user_msg_chars", _HISTORY_USER_MSG_CAP_CHARS)
         if len(content) > cap:
             omitted = len(content) - cap
             content = content[:cap] + _HISTORY_TRUNC_MARKER.format(omitted=omitted)
@@ -4190,9 +4197,9 @@ def _build_conversation_history(
     bonus: list[dict[str, str]] = []
     for turn in candidates:
         turn_tokens = len(turn["content"]) // _CHARS_PER_TOKEN
-        if token_count + turn_tokens > _MAX_HISTORY_TOKENS:
+        if token_count + turn_tokens > _limit("history_tokens", _MAX_HISTORY_TOKENS):
             continue
-        if len(recent) + len(bonus) >= _MAX_HISTORY_TURNS * 2:
+        if len(recent) + len(bonus) >= _limit("history_turns", _MAX_HISTORY_TURNS) * 2:
             break
         bonus.append(turn)
         token_count += turn_tokens
@@ -4254,7 +4261,7 @@ _MODEL_CONTEXT_SIZES: dict[str, int] = {
     "nemotron-3-nano": 1_048_576,  # 1M context
     "nemotron-cascade-2": 262_144,  # 256K context
 }
-_DEFAULT_CONTEXT_SIZE = 131_072
+_DEFAULT_CONTEXT_SIZE = _limit("default_context_tokens", 131_072)
 
 
 def _model_context_size(model: str) -> int:
@@ -5317,14 +5324,16 @@ async def websocket_chat(
             # Inject conversation history so the worker's _NullDatabase
             # returns it from get_messages(), giving the agent multi-turn
             # context for follow-up messages like "fix those queries".
-            _WORKER_MSG_CHARS = 1500  # default per-message cap before truncation
+            # Default per-message cap before truncation; limits.worker_history_msg_chars in framework-config.yaml
+            _WORKER_MSG_CHARS = _limit("worker_history_msg_chars", 1500)
             # A client whose sends large first-turn context (e.g., a captured
             # page/DOM snapshot) can raise this per request via the generic
-            # `history_char_limit` override.
+            # `history_char_limit` override. No server-side ceiling; the
+            # client owns any soft limit.
             _hist_override = (overrides or {}).get("history_char_limit")
             if _hist_override is not None:
                 try:
-                    _WORKER_MSG_CHARS = max(_WORKER_MSG_CHARS, min(int(_hist_override), 64000))
+                    _WORKER_MSG_CHARS = max(_WORKER_MSG_CHARS, int(_hist_override))
                 except (TypeError, ValueError):
                     pass
             _agent_no_history = (
@@ -5591,9 +5600,10 @@ async def websocket_chat(
 
             elif msg_type == "query":
                 text = data.get("text", "").strip()
-                # Strip stray HTML tags (e.g., <mark> from browser extensions)
+                # Strip highlight tags injected by browser extensions. Must stay narrow:
+                # a generic <[^>]+> eats heredocs (<< 'EOF' ... >), generics and JSX in pasted code.
                 if "<" in text:
-                    text = re.sub(r"<[^>]+>", "", text).strip()
+                    text = _EXT_MARK_TAG_RE.sub("", text).strip()
                 attachments = data.get("attachments", [])
                 overrides = data.get("overrides")
                 if not text and not attachments:
@@ -8374,7 +8384,7 @@ async def _run_log_analysis(
             verbose=False,
             cancel_event=cancel_event,
             iter_timeout=600,
-            max_tool_output=12_000,
+            max_tool_output=tool_output_cap("logs", 12_000),
             on_event=_agent_event,
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),
@@ -9143,7 +9153,7 @@ async def _run_agent(
             on_event=_agent_event,
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),
-            max_tool_output=rt.af_settings.agent.max_tool_output,
+            max_tool_output=tool_output_cap("agent", rt.af_settings.agent.max_tool_output),
             max_tool_calls=_stop_at,
             tool_call_nudge=_nudge_at,
             read_only=bool((overrides or {}).get("read_only")),
@@ -9966,7 +9976,8 @@ async def _run_sql(
             verbose=False,
             cancel_event=cancel_event,
             on_event=_agent_event,
-            max_tool_output=32_000,  # sql_extract_schema returns ~12-26K for large DBs
+            # sql_extract_schema returns ~12-26K for large DBs; framework-config.yaml tool_output.sql
+            max_tool_output=tool_output_cap("sql", 32_000),
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),
         )
@@ -10801,7 +10812,11 @@ async def _run_custom_agent(
             verbose=False,
             cancel_event=cancel_event,
             iter_timeout=iter_timeout,
-            max_tool_output=12_000,
+            # Per-agent `max_tool_output` in custom_agents*.yaml, else tool_output.custom_agent,
+            # else agent.max_tool_output. 0 means no cap.
+            max_tool_output=configured_tool_output(
+                agent_cfg, "custom_agent", rt.af_settings.agent.max_tool_output
+            ),
             on_event=_agent_event,
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),

@@ -59,6 +59,7 @@ automatic trimming.
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import asyncio
 import json
@@ -71,8 +72,8 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _DEFAULT_REDIS_URL = "redis://localhost:6379"
-_DEFAULT_MAX_ENTRIES = 50000
-_TRIM_THRESHOLD = 50001  # trigger auto-trim when exceeded
+_DEFAULT_MAX_ENTRIES = _cfg_limit("audit_log_entries", 50000)
+_TRIM_THRESHOLD = _DEFAULT_MAX_ENTRIES + 1  # trigger auto-trim when exceeded
 
 
 class AuditLog:

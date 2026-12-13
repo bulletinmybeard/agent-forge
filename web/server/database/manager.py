@@ -8,6 +8,7 @@ Adapted from py-rentwatch-dev's DatabaseManager. Same patterns:
 """
 
 from __future__ import annotations
+from agentforge.limits import limit as _cfg_limit
 
 import json
 import logging
@@ -1362,8 +1363,8 @@ class ChatDatabase:
                 return None
             run.status = status
             run.exit_code = exit_code
-            run.output = output[:50000] if output else None  # cap at 50k chars
-            run.error = error[:10000] if error else None
+            run.output = output[:_cfg_limit("db_run_output_chars", 50000)] if output else None
+            run.error = error[:_cfg_limit("db_run_error_chars", 10000)] if error else None
             run.duration_s = duration_s
             run.finished_at = datetime.now()
 
@@ -1657,7 +1658,7 @@ class ChatDatabase:
         with self.SessionLocal() as session:
             snap = MonitorSnapshot(
                 job_id=job_id,
-                content=content[:1_000_000],  # cap at 1MB
+                content=content[:_cfg_limit("db_content_chars", 1_000_000)],
                 content_hash=content_hash,
                 extraction_mode=extraction_mode,
                 css_selector_used=css_selector_used,
@@ -1744,11 +1745,11 @@ class ChatDatabase:
             check.status = status
             check.prev_hash = prev_hash
             check.current_hash = current_hash
-            check.diff_summary = diff_summary[:10_000] if diff_summary else None
+            check.diff_summary = diff_summary[:_cfg_limit("db_check_text_chars", 10_000)] if diff_summary else None
             check.diff_lines_added = diff_lines_added
             check.diff_lines_removed = diff_lines_removed
             check.structured_diff = structured_diff
-            check.error = error[:10_000] if error else None
+            check.error = error[:_cfg_limit("db_check_text_chars", 10_000)] if error else None
             check.duration_s = duration_s
             check.screenshot_path = screenshot_path
             check.finished_at = datetime.now()
