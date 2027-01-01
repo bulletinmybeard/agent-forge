@@ -1,0 +1,41 @@
+# profiles / providers / codex.example.yaml  —  TEMPLATE (optional provider)
+#
+# Codex CLI on a ChatGPT subscription (`codex exec`). Copy to `codex.yaml` ONLY
+# if you use it (AGENTFORGE_PROVIDER=codex or ai.provider_override: codex):
+#     cp profiles/providers/codex.example.yaml profiles/providers/codex.yaml
+#
+# Requirements: the `codex` binary on PATH of the host running the AgentForge
+# API (or AGENTFORGE_CODEX_BIN) and a completed `codex login`.
+#
+# Same loader rules as ollama.example.yaml:
+#   - Every profile key MUST start with 'codex-' (filename stem).
+#   - `provider_override_map:` merges into ai.provider_override_map.codex and is
+#     layered over the Ollama base; unmapped tiers (embed) fall back to Ollama.
+#
+# One model serves every tier. The CLI has no sampling flags, so temperature /
+# max_tokens / top_p are not set. Optional `extra_body: {reasoning_effort: low|
+# medium|high|max}` is passed as model_reasoning_effort.
+
+profiles:
+  codex-gpt-6-sol:
+    abstract: true
+    provider: codex
+    model: "gpt-6-sol"
+    timeout: 600
+
+# `embed` is omitted on purpose: Codex has no embedding lane, so it falls back
+# to the Ollama base.
+provider_override_map:
+  light:           codex-gpt-6-sol
+  general:         codex-gpt-6-sol
+  heavy:           codex-gpt-6-sol
+  visual:          codex-gpt-6-sol
+  agent-light:     codex-gpt-6-sol
+  coder-light:     codex-gpt-6-sol
+  coder:           codex-gpt-6-sol
+  coder-heavy:     codex-gpt-6-sol
+  worker-light:    codex-gpt-6-sol
+  worker:          codex-gpt-6-sol
+  worker-heavy:    codex-gpt-6-sol
+  reasoner:        codex-gpt-6-sol
+  reasoner-heavy:  codex-gpt-6-sol

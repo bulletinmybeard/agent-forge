@@ -75,6 +75,23 @@ _SAFE_PATTERNS = re.compile(
 )
 
 
+# Pipeline / list separators. `|` and `&&` chain commands, so each part needs its own look.
+_SEGMENT_SPLIT = re.compile(r"\|\||&&|[;|\n]")
+
+
+def _all_segments_safe(command: str) -> bool:
+    """True when every command in a pipeline or list is on the safe list.
+
+    ``_SAFE_PATTERNS`` alone only checks how a command *starts*, so ``ls | while ...; do rm "$f"; done``
+    looked safe. Substitutions and backticks hide further commands, so they never qualify.
+    """
+    command = command.strip()
+    if "`" in command or "$(" in command:
+        return False
+    segments = [part.strip() for part in _SEGMENT_SPLIT.split(command)]
+    return all(_SAFE_PATTERNS.match(part) for part in segments if part) and any(segments)
+
+
 # ---------------------------------------------------------------------------
 # Deterministic DESTRUCTIVE backstop (model-independent)
 # ---------------------------------------------------------------------------
@@ -88,6 +105,7 @@ _DESTRUCTIVE_PATTERNS = re.compile(
     r"(?:^|[\s;&|`$(])("
     r"rm\s+-[a-z]*[rf]"  # rm -rf / -r / -f (short flags)
     r"|rm\s[^\n]*--(?:recursive|force)\b"  # rm --recursive / --force (long flags)
+    r"|(?:rm|rmdir|unlink)(?:\s|$)"  # any removal, plain `rm file` and `rm -v -- "$f"` included
     r"|find\b[^\n]*\s-delete\b"  # find ... -delete (rm bypass)
     r"|find\b[^\n]*-exec\s+rm\b"  # find ... -exec rm
     r"|mkfs\b|shred\b|fdisk\b|parted\b|truncate\s+-s\s*0"
@@ -237,7 +255,7 @@ class CommandGuard:
             return "destructive"
 
         # Fast path: obviously safe commands skip the LLM
-        if _is_fast_path_enabled() and _SAFE_PATTERNS.match(command.strip()):
+        if _is_fast_path_enabled() and _all_segments_safe(command):
             logger.debug("[guard] Fast-path SAFE: %s", command[:80])
             self.last_source = "fast-path"
             return "safe"

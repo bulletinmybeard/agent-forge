@@ -38,16 +38,19 @@ def register_core_tools(registry: ToolRegistry) -> int:
     from .action import register_action_tools
     from .archive_tools import register_archive_tools
     from .audio_tools import register_audio_tools
+    from .browser_tools import register_browser_tools
     from .cli_tools import register_cli_tools
     from .code_edit import register_code_edit_tools
     from .code_quality_tools import register_code_quality_tools
     from .data_tools import register_data_tools
     from .decision_tools import register_decision_tools
+    from .design_tools import register_design_tools
     from .docker import register_docker_tools
     from .filesystem import register_filesystem_tools
     from .film import register_film_tools
     from .git_tools import register_git_tools
     from .icon_generator import register_icon_generator_tools
+    from .lab_tools import register_lab_tools
     from .log_analysis import register_log_analysis_tools
     from .media_tools import register_media_tools
     from .netdiag_tools import register_netdiag_tools
@@ -57,8 +60,10 @@ def register_core_tools(registry: ToolRegistry) -> int:
     from .qdrant_tools import register_qdrant_tools
     from .redis_tools import register_redis_tools
     from .reminders_tools import register_reminders_tools
+    from .session_tools import register_session_tools
     from .shell import register_shell_tools
     from .ssh_tools import register_ssh_tools
+    from .sub_agent_tools import register_sub_agent_tools
     from .system import register_system_tools
     from .testing_tools import register_testing_tools
     from .tmdb import register_tmdb_tools
@@ -89,6 +94,7 @@ def register_core_tools(registry: ToolRegistry) -> int:
     count += register_audio_tools(registry)
     count += register_icon_generator_tools(registry)
     count += register_notify_tools(registry)
+    count += register_session_tools(registry)
     count += register_reminders_tools(registry)
     count += register_code_quality_tools(registry)
     count += register_data_tools(registry)
@@ -99,6 +105,10 @@ def register_core_tools(registry: ToolRegistry) -> int:
     count += register_film_tools(registry)
     count += register_ors_tools(registry)
     count += register_trip_tools(registry)
+    count += register_design_tools(registry)
+    count += register_lab_tools(registry)
+    count += register_sub_agent_tools(registry)
+    count += register_browser_tools(registry)
     return count
 
 

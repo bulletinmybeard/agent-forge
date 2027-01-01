@@ -742,9 +742,13 @@ async def _execute_plan(
     bridge.setup_registry(rt.registry)
     # Plan was already approved. Don't block each write_file on a second
     # confirm the UI often never shows (file.diff proposed, no confirm bar).
-    from web.server.confirm import ConfirmDecision
+    from agentforge.tools.registry import AlwaysAsk
+    from web.server.confirm import ConfirmDecision, make_sync_confirm_handler
 
-    rt.registry.set_confirm_handler(lambda _prompt: ConfirmDecision(confirmed=True, auto_accepted=True))
+    ask = make_sync_confirm_handler(broker, loop)
+    rt.registry.set_confirm_handler(
+        lambda prompt: ask(prompt) if isinstance(prompt, AlwaysAsk) else ConfirmDecision(True, auto_accepted=True)
+    )
     if hasattr(broker, "auto_accept"):
         broker.auto_accept = True
 

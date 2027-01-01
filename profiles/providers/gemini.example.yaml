@@ -1,0 +1,101 @@
+# profiles / providers / gemini.example.yaml  —  TEMPLATE (optional provider)
+#
+# Gemini through the Antigravity CLI (`agy`, Google account auth). Copy to
+# `gemini.yaml` ONLY if you use it (ai.provider_override: gemini):
+#     cp profiles/providers/gemini.example.yaml profiles/providers/gemini.yaml
+#
+# Requirements, on the host that runs the CLI (the Mac worker):
+#   - `agy` on PATH (or AGENTFORGE_AGY_BIN) and a completed `agy login`.
+#   - The guard plugin, installed once (agy has no flag to turn its own shell/
+#     file/browser tools off; the plugin denies them for AgentForge runs only):
+#         agy plugin install <repo>/agentforge/backends/gemini_guard
+#     Without it the backend refuses to run (AGENTFORGE_GEMINI_ALLOW_UNGUARDED=1
+#     overrides, not recommended).
+#
+# Same loader rules as ollama.example.yaml / codex.example.yaml:
+#   - Every profile key MUST start with 'gemini-' (filename stem).
+#   - `provider_override_map:` is layered over the Ollama base; unmapped tiers
+#     (embed) fall back to Ollama.
+#   - `efforts` order must match the other provider files; `medium` has no
+#     block in `effort_maps` (it is provider_override_map); each block's keys
+#     must equal provider_override_map's keys.
+#
+# Effort is part of the model id here (`agy models` lists the variants), so the
+# effort maps choose between these profiles. The CLI has no sampling flags.
+# Models other than Hydrogen were not available on the test account; add
+# profiles for them once `agy models` lists them.
+
+profiles:
+  gemini-hydrogen-low:
+    abstract: true
+    provider: gemini
+    model: "gemini-4-hydrogen-low"
+    timeout: 600
+  gemini-hydrogen-medium:
+    abstract: true
+    provider: gemini
+    model: "gemini-4-hydrogen-medium"
+    timeout: 600
+  gemini-hydrogen-high:
+    abstract: true
+    provider: gemini
+    model: "gemini-4-hydrogen-high"
+    timeout: 600
+  gemini-hydrogen-xhigh:
+    abstract: true
+    provider: gemini
+    model: "gemini-4-hydrogen-xhigh"
+    timeout: 900
+
+provider_override_map:
+  light:           gemini-hydrogen-low
+  general:         gemini-hydrogen-medium
+  heavy:           gemini-hydrogen-high
+  visual:          gemini-hydrogen-medium
+  visual-light:    gemini-hydrogen-low
+  agent-light:     gemini-hydrogen-low
+  coder-light:     gemini-hydrogen-medium
+  coder:           gemini-hydrogen-medium
+  coder-heavy:     gemini-hydrogen-high
+  worker-light:    gemini-hydrogen-low
+  worker:          gemini-hydrogen-medium
+  worker-heavy:    gemini-hydrogen-high
+  reasoner:        gemini-hydrogen-high
+  reasoner-heavy:  gemini-hydrogen-xhigh
+
+efforts:
+  - low
+  - medium
+  - high
+
+effort_maps:
+  low:
+    light:           gemini-hydrogen-low
+    general:         gemini-hydrogen-low
+    heavy:           gemini-hydrogen-medium
+    visual:          gemini-hydrogen-low
+    visual-light:    gemini-hydrogen-low
+    agent-light:     gemini-hydrogen-low
+    coder-light:     gemini-hydrogen-low
+    coder:           gemini-hydrogen-low
+    coder-heavy:     gemini-hydrogen-medium
+    worker-light:    gemini-hydrogen-low
+    worker:          gemini-hydrogen-low
+    worker-heavy:    gemini-hydrogen-medium
+    reasoner:        gemini-hydrogen-medium
+    reasoner-heavy:  gemini-hydrogen-high
+  high:
+    light:           gemini-hydrogen-medium
+    general:         gemini-hydrogen-high
+    heavy:           gemini-hydrogen-xhigh
+    visual:          gemini-hydrogen-high
+    visual-light:    gemini-hydrogen-medium
+    agent-light:     gemini-hydrogen-medium
+    coder-light:     gemini-hydrogen-high
+    coder:           gemini-hydrogen-high
+    coder-heavy:     gemini-hydrogen-xhigh
+    worker-light:    gemini-hydrogen-medium
+    worker:          gemini-hydrogen-high
+    worker-heavy:    gemini-hydrogen-xhigh
+    reasoner:        gemini-hydrogen-xhigh
+    reasoner-heavy:  gemini-hydrogen-xhigh

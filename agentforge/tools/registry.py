@@ -81,6 +81,7 @@ def tool(
     hint: str | None = None,
     confirm: str | None = None,
     confirm_condition: Callable | None = None,
+    always_ask: bool = False,
     locality: str = "local",
 ) -> Callable:
     """Mark a function as a tool so it can be auto-registered.
@@ -129,6 +130,8 @@ def tool(
             setattr(fn, "_model_hint", hint)
         if confirm:
             setattr(fn, "_confirm_template", confirm)
+        if always_ask:
+            setattr(fn, "_confirm_always", True)
         if confirm_condition:
             setattr(fn, "_confirm_condition", confirm_condition)
         return fn
@@ -146,6 +149,16 @@ def tool(
 # ---------------------------------------------------------------------------
 # ToolRegistry
 # ---------------------------------------------------------------------------
+
+
+class AlwaysAsk(str):
+    """A confirm prompt that only the user can answer. "This session" does not cover it."""
+
+    kind = "always"  # which dialog the web UI shows
+    declined = "Operation cancelled by user."
+
+    def accepted(self) -> None:
+        """The user said yes. Runs right before the tool."""
 
 
 class ToolRegistry:
@@ -581,24 +594,32 @@ class ToolRegistry:
             except Exception:
                 prompt = None
             if prompt:
+                declined = prompt.declined if isinstance(prompt, AlwaysAsk) else AlwaysAsk.declined
                 try:
                     confirmed = self._on_confirm(prompt)
                 except Exception:
-                    return None  # fail-open
+                    return declined if isinstance(prompt, AlwaysAsk) else None  # plain prompts fail open
                 if not confirmed:
                     logger.info("Tool '%s' cancelled by user (condition)", callable_name(func))
-                    return "Operation cancelled by user."
+                    return declined
+                if isinstance(prompt, AlwaysAsk):
+                    prompt.accepted()
 
         # --- Path 1b: static @tool(confirm=...) template ---
         template = getattr(func, "_confirm_template", None)
+        always = getattr(func, "_confirm_always", False)
+        if template and always and self._on_confirm is None:
+            return "Operation cancelled by user."
         if template and self._on_confirm:
             try:
                 prompt = template.format(**args)
             except (KeyError, IndexError):
                 prompt = template
             try:
-                confirmed = self._on_confirm(prompt)
+                confirmed = self._on_confirm(AlwaysAsk(prompt) if always else prompt)
             except Exception:
+                if always:
+                    return "Operation cancelled (confirmation handler error)."
                 return None  # fail-open
             if not confirmed:
                 logger.info("Tool '%s' cancelled by user", callable_name(func))
@@ -873,7 +894,7 @@ class ToolRegistry:
 
         These are the dicts you pass to ``AIClient.chat(tools=...)``.
         """
-        targets = names or list(self._tools)
+        targets = names or [n for n, func in self._tools.items() if not getattr(func, "_explicit_only", False)]
         specs = []
         for name in targets:
             func = self._tools.get(name)

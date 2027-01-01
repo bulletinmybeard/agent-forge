@@ -2,11 +2,11 @@
 
 AgentForge runs as a Docker Compose stack.
 It is not a library or CLI you install from PyPI: the agent loop, RAG search, queue workers, and chat backend all depend on each other.
-The full stack is eight services; a [light preset](#deployment-presets-light-vs-full) trims it to the web app + one worker for MacBook use.
+`docker-compose.yml` defines eight services; a [light preset](#deployment-presets-light-vs-full) trims them to the web app + one worker for MacBook use.
 
 ## Services
 
-The full stack (`scripts/deploy-local.sh`, the default `full` preset) starts eight services backed by two named volumes:
+Eight services, backed by two named volumes. Which of them start depends on the [preset](#deployment-presets-light-vs-full) and the dispatch mode:
 
 | Service                       | Image / build        | Port            | Role                                                          |
 | ----------------------------- | -------------------- | --------------- | ------------------------------------------------------------- |
@@ -61,6 +61,16 @@ That is expected, not a missing route.
 - **Profile router**: classifies each prompt and picks a profile before the real work starts.
 - **Tool registry**: the built-in tools plus any you add through the plugin seam (see [plugin-authoring.md](plugin-authoring.md)).
 
+### Agent loop
+
+What happens around the think -> act -> observe rounds:
+
+- **Tool list.** The tool list of a mode or custom agent is enforced in the registry. A tool outside it is refused before it runs, not just left out of the prompt.
+- **Events.** Live events name the model call (model, context size, fallback) and the quiet stages around it: profile routing, parallel planning and synthesis, the `@coding` planner and extractor, prompt rewrite, and the `@review` specialists.
+- **Where it runs.** In split mode the prompt describes the worker that runs `shell`, not the container that built the prompt.
+- **Thinking models.** `<think>` blocks are stripped (not inside code fences), and Ollama's native thinking is supported. An empty answer, or one that is only a fragment of a plan, gets one nudge instead of ending the run.
+- **Errors.** A failed tool call is retried up to `agent.max_retries_on_error` times. After `agent.search_escalation.after_errors` rounds with errors in a row, the loop can look the problem up on the web, once per run.
+
 ## Data stores
 
 | Store             | Holds                                                                                              |
@@ -90,6 +100,17 @@ A chat message takes this path:
 5. Redis caches tool results and carries memory + audit events. SQLite persists the session.
 6. The answer streams back over the WebSocket.
 
+### Sub-agents
+
+With `sub_agents.enabled`, an `@agent` or `@search` run can split its work (see [tools.md](tools.md#sub-agents)):
+
+1. `spawn_agents` posts the tasks to `agentforge-web`, which stores a group with one run per task.
+2. The web app starts a run as soon as fewer than `max_running` are active: a child session (`parent_session_id`) and a normal job in the mode of the main chat's run. Waiting runs hold no worker slot.
+3. Status, the current call, confirmations and password prompts go to the main chat. Tool output stays in the child session.
+4. After the last run, one model call merges the summaries. The reply posts once the main chat has been idle for 2 seconds.
+
+A sweep every 30 seconds catches lost jobs, timeouts and restarts. The workers read `max_running` at startup (it adds that many job slots), so restart them after a change.
+
 ## Optional web features
 
 These ship with `agentforge-web` but are independent of core chat/RAG. Canvas / Botty / Prompt Lab use SQLite tables under `./data/` (Canvas shares the chat DB file). Trips are JSON files under `./data/trips`.
@@ -105,6 +126,17 @@ These ship with `agentforge-web` but are independent of core chat/RAG. Canvas / 
 
 Botty honors `analysis_interval` (process every Nth completed run), `max_frequency_seconds` (minimum gap between nudges), and `dismissal_cooldown_seconds` (quiet period after a dismiss). Model roles and the Qdrant `insights` collection are configured under `botty:` but not yet used by the engine.
 
+### Live browser tests
+
+With `browser.enabled`, a local worker starts Chrome for `@browser` chats:
+
+1. The worker opens a WebSocket to `/internal/browser/host` of `agentforge-web`. The connection always goes out from the worker, so its machine needs no open port.
+2. The `browser_*` tools run next to the agent and post each step to the web app. It passes the step to the machine that holds the chat's browser and stores the result.
+3. Live pictures take the same connection and go on to `/ws/browser/{session_id}`. They are only sent while somebody watches, and the next one only after the last was drawn.
+4. When you take over, your input goes the other way and the steps of the agent wait.
+
+A lost connection closes Chrome after a short while and ends the run as `lost`. The web app holds the open browsers in memory, so a restart ends them too.
+
 ## SQLite schema (Alembic)
 
 `agentforge-web` SQLite databases are versioned with **[Alembic](https://alembic.sqlalchemy.org/)**.
@@ -114,7 +146,7 @@ Botty honors `analysis_interval` (process every Nth completed run), `max_frequen
 | **chat** (+ canvas) | `web.database_path` (e.g. `data/agentforge_chat.db`) | `web/server/database/migrations/` | `chat_sessions` |
 | **prompt_lab** | `data/prompt_lab.db` | `web/server/prompt_lab/database/migrations/` | `prompt_lab_runs` |
 
-Canvas shares the **chat** file; `canvas_items` is revision `002_canvas_items`.
+Canvas shares the **chat** file; `canvas_items` is revision `002_canvas_items`. So do sub-agents: `sub_agent_groups` and `sub_agent_runs` are revision `014_sub_agents`. Browser runs (`browser_runs`, `browser_steps`) are revision `015_browser_runs`.
 
 | Concern | How it works |
 | -------- | ------------ |
@@ -144,12 +176,7 @@ python -m web.server.database.cli history --database chat
 
 ## Configuration
 
-Two files at the repo root, both gitignored (copy from the `*.example.yaml`):
-
-- **`config.yaml`**: app config: Qdrant, search, memory, per-mode toggles, and the API-key list.
-- **`framework-config.yaml`**: backends, credentials, and named profiles. Provider-specific model maps live under `profiles/providers/*.yaml`.
-
-Environment variables override matching keys (`OLLAMA_HOST`, `DEEPINFRA_API_KEY`, `AGENTFORGE_PROVIDER`, ...).
+`config.yaml`, `framework-config.yaml` and `profiles/providers/*.yaml` are described in [configuration.md](configuration.md).
 `profiles/` is bind-mounted read-only, so a profile change is a config redeploy, not an image rebuild.
 
 ## Running it

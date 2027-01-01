@@ -6,6 +6,10 @@ creating circular dependencies.
 
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -37,8 +41,52 @@ session_auto_accept: set[str] = set()
 # WorkerSecretProvider can fetch a password for a sudo command running there.
 # Memory-only + popped on first read; never logged or persisted.
 secret_responses: dict[str, dict] = {}
+# The worker polls twice a second. What it has not fetched by then, it no longer waits for.
+SECRET_KEEP_SECONDS = 30
+
+
+def keep_secret_response(session_id: str, request_id: str, response: dict) -> None:
+    """Store a password answer for the worker and drop it if nobody fetches it. Needs a running loop."""
+    key = f"{session_id}:{request_id}"
+    secret_responses[key] = response
+
+    def drop() -> None:
+        if secret_responses.get(key) is response:
+            del secret_responses[key]
+
+    asyncio.get_running_loop().call_later(SECRET_KEEP_SECONDS, drop)
+
 
 # Job ids whose worker ``agent.cancelled`` card must be dropped. Set when the
 # web process already wrote a synthetic card because the worker had not
 # persisted one before the next prompt started.
 suppress_cancel_jobs: set[str] = set()
+
+# session_id -> turns this process is routing or running itself. Worker turns are in job_store.
+# A sub-agent reply waits until both are empty.
+inline_runs: Counter[str] = Counter()
+
+
+def _finish_inline(session_id: str) -> None:
+    inline_runs[session_id] -= 1
+    if inline_runs[session_id] <= 0:
+        del inline_runs[session_id]
+
+
+@contextmanager
+def busy(session_id: str | None) -> Iterator[None]:
+    if not session_id:
+        yield
+        return
+    inline_runs[session_id] += 1
+    try:
+        yield
+    finally:
+        _finish_inline(session_id)
+
+
+def busy_until_done(session_id: str | None, task: asyncio.Task) -> None:
+    """A callback, not a ``finally`` in the task: a task cancelled before its first step never runs one."""
+    if session_id:
+        inline_runs[session_id] += 1
+        task.add_done_callback(lambda _task: _finish_inline(session_id))

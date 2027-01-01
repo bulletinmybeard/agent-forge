@@ -34,6 +34,7 @@ from ._file_snapshots import (
     save_proposal,
     save_snapshot,
 )
+from .protected_paths import write_denied
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -152,131 +153,36 @@ def _strip_fences(text: str) -> str:
     return text
 
 
-# ---------------------------------------------------------------------------
-# code_edit — the main tool
-# ---------------------------------------------------------------------------
+_LENGTH_STOPS = ("length", "max_tokens", "max_output_tokens", "token_limit")
 
 
-@tool(
-    hint=(
-        "Use this tool to make STRUCTURAL edits to files — removing blocks, "
-        "renaming sections, refactoring code, updating config fields, etc. "
-        "This is MUCH better than sed/awk for multi-line or structural changes. "
-        "NEVER use sed for multi-line edits — use code_edit instead. "
-        "For simple single-line replacements, sed may still be fine. "
-        "For reading files without editing, use read_file instead. "
-        "Parameters: file_path (string), instruction (string), "
-        "reference_paths (optional list of file paths shown to the editor as "
-        "READ-ONLY context — use this for 'restore from backup' style operations "
-        "so the editor can see both source and target). "
-        "Example: code_edit(file_path='/path/to/file.yml', "
-        "instruction='remove all devbox-related jobs and stages'). "
-        "Example: code_edit(file_path='~/.zshrc', "
-        "instruction='restore the SpotiSync block from the reference backup', "
-        "reference_paths=['~/.zshrc.backup'])"
-    ),
-    confirm="Edit file {file_path}?",
-)
-def code_edit(
-    file_path: str,
-    instruction: str,
-    dry_run: bool = False,
-    reference_paths: list[str] | None = None,
-    _propose: bool = False,
-    _apply_token: str = "",
-) -> str:
-    """Edit a file using AI with ground-truth post-write verification.
+def _ends_mid_line(original: str, modified: str) -> bool:
+    """True for a shorter file whose last line is only the start of a line of the original."""
+    before, after = original.splitlines(), modified.rstrip().splitlines()
+    if not after or len(after) >= len(before) or after[-1] in before:
+        return False
+    return any(line.startswith(after[-1]) for line in before)
 
-    After writing, the tool re-reads the file from disk and computes the diff
-    from the re-read content, not from the LLM's claimed output. If the
-    post-write hash equals the pre-write hash (i.e. the disk is unchanged),
-    the tool explicitly returns an error instead of reporting success. This
-    eliminates the "agent says done but file didn't change" failure mode.
 
-    When to use: Structural edits to files (removing YAML blocks, refactoring code
-        sections, rewriting config sections, restoring from a backup file).
-    When NOT to use: Simple single-line replacements (use sed), reading files without
-        editing (use read_file), binary files or non-UTF-8 text.
-
-    file_path: absolute path to the file to edit
-    instruction: plain English description of the change
-    dry_run: if true, show the diff without writing (default: false)
-    reference_paths: optional list of additional files shown to the editor as
-        READ-ONLY context — the editor can reference their content when
-        producing the edit but will NOT modify them. Use this for
-        backup-restore, cross-file refactors, or when the edit depends on
-        content from another file.
-    """
-    # Coerce dry_run from various LLM outputs
-    if isinstance(dry_run, str):
-        dry_run = dry_run.lower() in ("true", "yes", "1")
-
-    # Resolve path
-    expanded = os.path.expanduser(file_path)
-    path = Path(expanded).resolve()
-
-    if not path.is_file():
-        return f"Error: File not found: {file_path}"
-
-    # Check size limit
-    max_size = _get_max_file_size()
-    file_size = path.stat().st_size
-    if file_size > max_size:
-        return (
-            f"Error: File is too large ({file_size:,} bytes, limit {max_size:,}). "
-            f"Increase tools.code_edit.max_file_size_kb in config.yaml or use "
-            f"shell commands for this file."
+def _replace_exact(path: Path, original: str, old_text: str, new_text: str | None) -> tuple[str, str]:
+    """The edited content and an error, one of them empty."""
+    if new_text is None:
+        return "", "Error: old_text needs a new_text. Pass an empty new_text to delete the text."
+    found = original.count(old_text)
+    if found == 1:
+        return original.replace(old_text, new_text), ""
+    if not found:
+        return "", (
+            f"Error: old_text is not in {path.name}. Copy it exactly as it stands in the file, "
+            f"with its indentation and without line numbers."
         )
+    return "", f"Error: old_text is in {path.name} {found} times. Add neighbouring text so that it fits one place."
 
-    # Read original content
-    try:
-        original = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return f"Error: File is not UTF-8 text: {file_path}"
-    except Exception as exc:
-        return f"Error reading file: {exc}"
 
-    if not original.strip():
-        return f"Error: File is empty: {file_path}"
-
-    # Pre-write snapshot for ground-truth verification + rollback support
-    pre_hash = _sha256(original)
-
-    # Save a full copy of the original content to the snapshot store so the
-    # revert_file tool can restore it later. No-op if a snapshot with this
-    # same content hash already exists.
-    snapshot_saved = False
-    try:
-        save_snapshot(
-            pre_hash=pre_hash,
-            path=str(path),
-            content=original,
-            tool="code_edit",
-        )
-        snapshot_saved = True
-    except Exception as exc:
-        # Snapshot failure must NOT block the edit — log and continue.
-        logger.warning(
-            "[code_edit] Failed to save pre-edit snapshot for %s: %s",
-            path.name,
-            exc,
-        )
-
-    # Apply phase of the diff-preview confirm flow: write the previously
-    # proposed content verbatim, skipping the LLM entirely. What the user
-    # reviewed in the diff card is exactly what lands on disk.
-    if _apply_token:
-        proposal = load_proposal(_apply_token)
-        if proposal is None:
-            return (
-                f"Error: edit proposal expired or not found (token {_apply_token[:12]}). "
-                f"Re-run the edit to regenerate it."
-            )
-        modified = proposal.get("content", "")
-        if not modified or _sha256(modified) == pre_hash:
-            return "No changes — the proposal matches the current file content."
-        return _write_verify_return(path, original, modified, pre_hash, snapshot_saved)
-
+def _ask_model(
+    path: Path, original: str, instruction: str, reference_paths: list[str] | None, max_size: int
+) -> tuple[str, str]:
+    """Have a model write the whole file again. The edited content and an error, one of them empty."""
     # Load reference files (read-only context for the editing LLM)
     reference_blocks: list[str] = []
     if reference_paths:
@@ -287,17 +193,20 @@ def code_edit(
             try:
                 ref_path = Path(os.path.expanduser(ref)).resolve()
             except Exception as exc:
-                return f"Error resolving reference path {ref}: {exc}"
+                return "", f"Error resolving reference path {ref}: {exc}"
             if not ref_path.is_file():
-                return f"Error: Reference file not found: {ref}"
+                return "", f"Error: Reference file not found: {ref}"
             if ref_path.stat().st_size > max_size:
-                return f"Error: Reference file too large ({ref_path.stat().st_size:,} bytes, limit {max_size:,}): {ref}"
+                return (
+                    "",
+                    f"Error: Reference file too large ({ref_path.stat().st_size:,} bytes, limit {max_size:,}): {ref}",
+                )
             try:
                 ref_text = ref_path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
-                return f"Error: Reference file is not UTF-8 text: {ref}"
+                return "", f"Error: Reference file is not UTF-8 text: {ref}"
             except Exception as exc:
-                return f"Error reading reference {ref}: {exc}"
+                return "", f"Error reading reference {ref}: {exc}"
             reference_blocks.append(
                 f"--- REFERENCE: {ref_path.name} "
                 f"({len(ref_text.splitlines())} lines) ---\n"
@@ -384,8 +293,15 @@ def code_edit(
         )
 
         modified = response.content
+        cut_off = (response.done_reason or "").strip().lower() in _LENGTH_STOPS
     except Exception as exc:
-        return f"Error: LLM call failed: {exc}"
+        return "", f"Error: LLM call failed: {exc}"
+
+    if cut_off or _ends_mid_line(original, modified):
+        return "", (
+            f"Error: Nothing was written. {path.name} is too long for the editing model, its answer was cut off. "
+            f"Call code_edit again with old_text and new_text for only the lines that change."
+        )
 
     # Strip code fences if the model wrapped them
     modified = _strip_fences(modified)
@@ -393,6 +309,156 @@ def code_edit(
     # Ensure trailing newline matches original
     if original.endswith("\n") and not modified.endswith("\n"):
         modified += "\n"
+
+    return modified, ""
+
+
+# ---------------------------------------------------------------------------
+# code_edit — the main tool
+# ---------------------------------------------------------------------------
+
+
+@tool(
+    hint=(
+        "Use this tool to edit files. When you know the exact text to change, "
+        "pass old_text and new_text: that takes no model, changes nothing else "
+        "and works on files of any length. old_text must fit exactly one place. "
+        "Pass an instruction instead for STRUCTURAL edits — removing blocks, "
+        "refactoring code, etc. A model then writes the whole file again, which "
+        "is slow and fails on long files. "
+        "Do not use sed for edits. "
+        "For reading files without editing, use read_file instead. "
+        "Parameters: file_path (string), old_text and new_text (strings) OR "
+        "instruction (string), "
+        "reference_paths (optional list of file paths shown to the editor as "
+        "READ-ONLY context — use this for 'restore from backup' style operations "
+        "so the editor can see both source and target). "
+        "Example: code_edit(file_path='/path/to/app.ts', "
+        "old_text=\"from './utlis'\", new_text=\"from './utils'\"). "
+        "Example: code_edit(file_path='/path/to/file.yml', "
+        "instruction='remove all devbox-related jobs and stages'). "
+        "Example: code_edit(file_path='~/.zshrc', "
+        "instruction='restore the SpotiSync block from the reference backup', "
+        "reference_paths=['~/.zshrc.backup'])"
+    ),
+    confirm="Edit file {file_path}?",
+)
+def code_edit(
+    file_path: str,
+    instruction: str = "",
+    dry_run: bool = False,
+    reference_paths: list[str] | None = None,
+    old_text: str = "",
+    new_text: str | None = None,
+    _propose: bool = False,
+    _apply_token: str = "",
+) -> str:
+    """Edit a file: replace old_text with new_text exactly, or describe a larger change in instruction.
+
+    After writing, the tool re-reads the file from disk and computes the diff
+    from the re-read content, not from the LLM's claimed output. If the
+    post-write hash equals the pre-write hash (i.e. the disk is unchanged),
+    the tool explicitly returns an error instead of reporting success. This
+    eliminates the "agent says done but file didn't change" failure mode.
+
+    When to use: Structural edits to files (removing YAML blocks, refactoring code
+        sections, rewriting config sections, restoring from a backup file).
+    When NOT to use: Reading files without editing (use read_file), binary files or
+        non-UTF-8 text.
+
+    file_path: absolute path to the file to edit
+    instruction: plain English description of a structural change, not needed with old_text
+    old_text: the exact text to replace, copied from the file, must fit exactly one place
+    new_text: what takes the place of old_text, empty to delete it
+    dry_run: if true, show the diff without writing (default: false)
+    reference_paths: optional list of additional files shown to the editor as
+        READ-ONLY context — the editor can reference their content when
+        producing the edit but will NOT modify them. Use this for
+        backup-restore, cross-file refactors, or when the edit depends on
+        content from another file.
+    """
+    # Coerce dry_run from various LLM outputs
+    if isinstance(dry_run, str):
+        dry_run = dry_run.lower() in ("true", "yes", "1")
+
+    # Resolve path
+    denied = write_denied(file_path)
+    if denied:
+        return denied
+
+    expanded = os.path.expanduser(file_path)
+    path = Path(expanded).resolve()
+
+    if not path.is_file():
+        return f"Error: File not found: {file_path}"
+
+    # Check size limit
+    max_size = _get_max_file_size()
+    file_size = path.stat().st_size
+    if file_size > max_size:
+        return (
+            f"Error: File is too large ({file_size:,} bytes, limit {max_size:,}). "
+            f"Increase tools.code_edit.max_file_size_kb in config.yaml or use "
+            f"shell commands for this file."
+        )
+
+    # Read original content
+    try:
+        original = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return f"Error: File is not UTF-8 text: {file_path}"
+    except Exception as exc:
+        return f"Error reading file: {exc}"
+
+    if not original.strip():
+        return f"Error: File is empty: {file_path}"
+
+    # Pre-write snapshot for ground-truth verification + rollback support
+    pre_hash = _sha256(original)
+
+    # Save a full copy of the original content to the snapshot store so the
+    # revert_file tool can restore it later. No-op if a snapshot with this
+    # same content hash already exists.
+    snapshot_saved = False
+    try:
+        save_snapshot(
+            pre_hash=pre_hash,
+            path=str(path),
+            content=original,
+            tool="code_edit",
+        )
+        snapshot_saved = True
+    except Exception as exc:
+        # Snapshot failure must NOT block the edit — log and continue.
+        logger.warning(
+            "[code_edit] Failed to save pre-edit snapshot for %s: %s",
+            path.name,
+            exc,
+        )
+
+    # Apply phase of the diff-preview confirm flow: write the previously
+    # proposed content verbatim, skipping the LLM entirely. What the user
+    # reviewed in the diff card is exactly what lands on disk.
+    if _apply_token:
+        proposal = load_proposal(_apply_token)
+        if proposal is None:
+            return (
+                f"Error: edit proposal expired or not found (token {_apply_token[:12]}). "
+                f"Re-run the edit to regenerate it."
+            )
+        modified = proposal.get("content", "")
+        if not modified or _sha256(modified) == pre_hash:
+            return "No changes — the proposal matches the current file content."
+        return _write_verify_return(path, original, modified, pre_hash, snapshot_saved)
+
+    if old_text:
+        modified, error = _replace_exact(path, original, old_text, new_text)
+    elif instruction.strip():
+        modified, error = _ask_model(path, original, instruction, reference_paths, max_size)
+    else:
+        error = "Error: Pass old_text and new_text for an exact replacement, or an instruction."
+    if error:
+        return error
 
     # Hash what the LLM claims to have produced
     llm_hash = _sha256(modified)
@@ -554,6 +620,10 @@ def revert_file(file_path: str, pre_hash: str | None = None) -> str:
         the most recent snapshot whose stored path matches file_path is used.
         The sha256 is printed as ``snapshot_id=...`` in every code_edit result.
     """
+    denied = write_denied(file_path)
+    if denied:
+        return denied
+
     expanded = os.path.expanduser(file_path)
     path = Path(expanded).resolve()
 
@@ -765,6 +835,10 @@ def revert_lines(
             f"Error: end_line ({end_line}) must be >= start_line ({start_line}). "
             f"To revert a single line, pass the same value for both."
         )
+
+    denied = write_denied(file_path)
+    if denied:
+        return denied
 
     expanded = os.path.expanduser(file_path)
     path = Path(expanded).resolve()

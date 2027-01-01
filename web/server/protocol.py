@@ -994,6 +994,33 @@ def canvas_item_deleted(item_id: int) -> dict:
     }
 
 
+def design_updated(version: int, title: str) -> dict:
+    """Notify the client that the session's @design page has a new version."""
+    return {
+        "type": "design.updated",
+        "version": version,
+        "title": title,
+    }
+
+
+def browser_updated(run_id: str, status: str, step: dict | None = None) -> dict:
+    """Live only. ``step`` is the latest one."""
+    return {"type": "browser.updated", "run_id": run_id, "status": status, "step": step}
+
+
+def browser_result(run: dict, *, checks: int, failed: list[str], elapsed: float) -> dict:
+    """The verdict of a browser run, stored in the chat. Written by the web app, not by the model."""
+    return {
+        "type": "browser.result",
+        "run_id": run["id"],
+        "verdict": run["verdict"],
+        "checks": checks,
+        "failed": failed,
+        "elapsed": elapsed,
+        "machine": run["machine"],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Query retry protocol messages
 # ---------------------------------------------------------------------------
@@ -1008,4 +1035,29 @@ def query_retry_error(prompt_text: str, reason: str) -> dict:
         "type": "query.retry.error",
         "prompt_text": prompt_text,
         "reason": reason,
+    }
+
+
+def sub_agents_started(group_id: str, reason: str, names: list[str]) -> dict:
+    """Stored in the parent chat. The card sits where this message is."""
+    return {"type": "sub_agents.started", "group_id": group_id, "reason": reason, "names": names}
+
+
+def sub_agents_update(group_id: str, group_status: str, run: dict | None) -> dict:
+    """Live only. ``run`` is ``{id, status, current, calls, elapsed}``."""
+    return {"type": "sub_agents.update", "group_id": group_id, "group_status": group_status, "run": run}
+
+
+def sub_agents_result(group_id: str, text: str, count: int, *, elapsed: float | None, tool_calls: int) -> dict:
+    """The combined reply. Not ``agent.result``, which would close the client's current turn.
+
+    ``elapsed`` runs from the user's prompt to the finished reply, ``tool_calls`` counts those of the sub-agents.
+    """
+    return {
+        "type": "sub_agents.result",
+        "group_id": group_id,
+        "text": text,
+        "count": count,
+        "elapsed": elapsed,
+        "tool_calls": tool_calls,
     }

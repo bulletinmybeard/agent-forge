@@ -227,8 +227,18 @@ def is_read_only_safe(name: str, args: dict | None) -> bool:
         if not command.strip():
             return True  # no-op; nothing to execute
         return _command_is_read_only(command)
+    if name.startswith("browser_"):
+        return _browser_step_is_read_only(name, args or {})
     # Other structured tools are reads (known writers are in MUTATING_TOOLS).
     return True
+
+
+def _browser_step_is_read_only(name: str, args: dict) -> bool:
+    if name == "browser_act":
+        return args.get("action") in ("goto", "scroll", "back")
+    if name == "browser_request":
+        return str(args.get("method") or "").upper() == "GET"
+    return name in ("browser_start", "browser_read", "browser_check", "browser_finish")
 
 
 def _command_is_read_only(command: str) -> bool:
@@ -251,22 +261,22 @@ def _split_segments(command: str) -> list[str]:
 
 
 def _redirection_targets(command: str) -> list[str]:
-    """Filenames on the right of a `>`/`>>` redirection (best-effort)."""
-    targets: list[str] = []
+    """Filenames on the right of a `>`/`>>` redirection (best-effort).
+
+    Tokenised with punctuation split, so `echo x>>file` and `cat a>b` are seen the
+    same as the spaced forms. A quoted `>` stays inside its string and is not a redirect.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
     try:
-        tokens = shlex.split(command)
+        tokens = list(lexer)
     except ValueError:
         # Unbalanced quotes etc. — can't parse safely, treat as a write target.
         return ["<unparseable>"]
+    targets: list[str] = []
     for i, tok in enumerate(tokens):
-        if tok in (">", ">>"):
-            if i + 1 < len(tokens):
-                targets.append(tokens[i + 1])
-        elif tok.startswith(">") and len(tok) > 1:
-            targets.append(tok.lstrip(">"))
-        elif tok.endswith(">") and not tok.endswith("2>") and tok not in ("2>", "1>"):
-            # e.g., `foo>bar` rare; conservative
-            pass
+        if tok in (">", ">>", ">|") and i + 1 < len(tokens):
+            targets.append(tokens[i + 1])
     return targets
 
 

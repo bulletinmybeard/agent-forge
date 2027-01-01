@@ -15,7 +15,10 @@ logger = get_logger(__name__)
 
 DEFAULT_EFFORT = "medium"
 _PROVIDER_FILE_KEYS = {"profiles", "provider_override_map"}
-_OLLAMA_FILE_KEYS = _PROVIDER_FILE_KEYS | {"efforts", "effort_maps"}
+_EFFORT_FILE_KEYS = _PROVIDER_FILE_KEYS | {"efforts", "effort_maps"}
+# Provider files that may carry `efforts` / `effort_maps`. Ollama is the base
+# layer; Codex mirrors it exactly (same rules, same validation).
+_EFFORT_PROVIDERS = ("ollama", "codex", "gemini")
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -142,7 +145,7 @@ def merge_split_profiles(raw: dict[str, Any], config_dir: Path) -> None:
                 f"{yaml_file} must contain a top-level dict (with `profiles:` and/or `provider_override_map:` keys)"
             )
 
-        allowed = _OLLAMA_FILE_KEYS if stem == "ollama" else _PROVIDER_FILE_KEYS
+        allowed = _EFFORT_FILE_KEYS if stem in _EFFORT_PROVIDERS else _PROVIDER_FILE_KEYS
         unknown = set(data) - allowed
         if unknown:
             allowed_list = ", ".join(repr(key) for key in sorted(allowed))
@@ -181,10 +184,19 @@ def merge_split_profiles(raw: dict[str, Any], config_dir: Path) -> None:
             override_map[stem] = {**existing, **file_overrides}
             loaded_overrides += len(file_overrides)
 
-        if stem == "ollama":
+        if stem in _EFFORT_PROVIDERS:
             parsed = _parse_ollama_efforts(yaml_file.name, data, file_profiles, file_overrides)
             if parsed is not None:
-                ai["_effort_order"], ai["_effort_maps"] = parsed
+                order, maps = parsed
+                known = ai.get("_effort_order")
+                if known is not None and list(known) != order:
+                    raise ValueError(
+                        f"{yaml_file.name}: 'efforts' {order} must match the other provider files' {list(known)}."
+                    )
+                ai["_effort_order"] = order
+                ai.setdefault("_effort_maps_by_provider", {})[stem] = maps
+                if stem == "ollama":
+                    ai["_effort_maps"] = maps
 
         logger.debug(
             "Loaded %d profile(s), %d override(s) from %s",
@@ -195,7 +207,8 @@ def merge_split_profiles(raw: dict[str, Any], config_dir: Path) -> None:
 
     if "_effort_order" not in ai:
         ai["_effort_order"] = [DEFAULT_EFFORT]
-        ai["_effort_maps"] = {}
+    ai.setdefault("_effort_maps", {})
+    ai.setdefault("_effort_maps_by_provider", {})
 
     if loaded_profiles or loaded_overrides:
         logger.info(
@@ -628,12 +641,15 @@ class ConfigManager:
         ai_raw = self._raw.get("ai") or {}
         order = ai_raw.get("_effort_order")
         maps = ai_raw.get("_effort_maps") or {}
+        by_provider = ai_raw.get("_effort_maps_by_provider") or {}
         if isinstance(order, list) and order:
             self._effort_order = tuple(str(name) for name in order)
             self._effort_maps = maps if isinstance(maps, dict) else {}
+            self._effort_maps_by_provider = by_provider if isinstance(by_provider, dict) else {}
         else:
             self._effort_order = (DEFAULT_EFFORT,)
             self._effort_maps = {}
+            self._effort_maps_by_provider = {}
 
         # Per-external-app role overrides (framework-config.yaml top-level key).
         # Shape: {app_source: {provider: {role_or_tier: concrete_profile}}}.
@@ -726,9 +742,11 @@ class ConfigManager:
         map falls back to the Ollama concrete — preserving the old behaviour
         where an unmapped abstract simply was an Ollama model.
 
-        When *provider* is ``ollama`` and *effort* names a non-default level
-        in ``_effort_maps``, that map replaces the Ollama submap. Any other
-        provider ignores *effort*. An unknown name stays on the medium path
+        When *effort* names a non-default level and *provider* has an effort
+        map (``ollama.yaml`` / ``codex.yaml``), that map replaces the
+        provider's submap (for Codex it still sits over the Ollama base, so
+        unmapped tiers like ``embed`` fall back). Other providers ignore
+        *effort*. An unknown name stays on the medium path
         and logs a warning (not an error).
 
         Used at startup (singleton) and at request time (per-session override
@@ -752,8 +770,11 @@ class ConfigManager:
                     allowed,
                 )
 
-        mapping = self._effort_maps.get(level) if provider == "ollama" and level else None
-        if isinstance(mapping, dict):
+        provider_maps = self._effort_maps_by_provider.get(provider) or {}
+        if provider == "ollama" and not provider_maps:
+            provider_maps = self._effort_maps
+        mapping = provider_maps.get(level) if level else None
+        if isinstance(mapping, dict) and provider == "ollama":
             return _as_str_map(mapping)
 
         if not isinstance(raw_map, dict):
@@ -762,6 +783,9 @@ class ConfigManager:
         merged = _as_str_map(raw_map.get("ollama"))
         if provider != "ollama":
             merged.update(_as_str_map(raw_map.get(provider)))
+            if isinstance(mapping, dict):
+                # Effort map of a non-base provider sits over the same Ollama base.
+                merged.update(_as_str_map(mapping))
         return merged
 
     # -- profiles -----------------------------------------------------------
@@ -994,19 +1018,21 @@ class ConfigManager:
 
     # -- public API ---------------------------------------------------------
 
-    def effort_levels(self) -> dict[str, Any]:
+    def effort_levels(self, provider: str = "ollama") -> dict[str, Any]:
         """Ordered effort levels and the tier map each one resolves to.
 
-        ``medium`` is not stored in ``effort_maps``. It is the live Ollama
+        ``medium`` is not stored in ``effort_maps``. It is the live
         ``provider_override_map`` from :meth:`_compute_active_map` with no
-        effort applied. Other levels are the maps loaded from ``ollama.yaml``.
+        effort applied. Other levels are the maps loaded from the provider's
+        file (``ollama.yaml`` by default, ``codex.yaml`` for ``codex``).
         Each returned map is a shallow copy. When ``efforts`` is absent there
         is one level, ``medium``.
         """
-        ollama_map = self._compute_active_map("ollama")
+        provider = (provider or "ollama").strip().lower()
+        medium_map = self._compute_active_map(provider)
         levels: list[dict[str, Any]] = []
         for name in self._effort_order:
-            level_map = ollama_map if name == DEFAULT_EFFORT else self._effort_maps[name]
+            level_map = medium_map if name == DEFAULT_EFFORT else self._compute_active_map(provider, name)
             levels.append({"name": name, "map": dict(level_map)})
         return {"default": DEFAULT_EFFORT, "levels": levels}
 

@@ -53,6 +53,34 @@ from .models import (
     UserFact,
 )
 
+# Attachments of each session's prompt in flight. The WebSocket handler records them
+# per query and the session's next query row takes them, whether the mode writes it
+# in-process or a worker posts it to /internal/sessions/{id}/event (a context var
+# does not cross that hop).
+_pending_query_attachments: dict[str, list[dict]] = {}
+
+# Served URL and display fields only. Server paths stay out of the transcript.
+_QUERY_ATTACHMENT_KEYS = ("name", "url", "size", "content_type", "is_image")
+
+
+def query_attachment_metadata(attachments: list | None) -> list[dict]:
+    """Display fields of uploaded attachments, as the WebUI reload reads them."""
+    entries: list[dict] = []
+    for att in attachments or []:
+        if not isinstance(att, dict) or not att.get("name"):
+            continue
+        entries.append({k: att[k] for k in _QUERY_ATTACHMENT_KEYS if att.get(k) not in (None, "")})
+    return entries
+
+
+def set_query_attachments(session_id: str, attachments: list | None) -> None:
+    """Record the prompt's attachments for the session's next query row (none clears)."""
+    entries = query_attachment_metadata(attachments)
+    if entries:
+        _pending_query_attachments[session_id] = entries
+    else:
+        _pending_query_attachments.pop(session_id, None)
+
 logger = logging.getLogger(__name__)
 
 
@@ -321,6 +349,9 @@ class ChatDatabase:
             for chat in roots:
                 self._delete_session_tree(session, chat)
             for chat in session.query(ChatSession).filter(ChatSession.user_id == user_id).all():
+                self._delete_designs(session, chat.id)
+                self._delete_sub_agents(session, chat.id)
+                self._delete_browser_runs(session, chat.id)
                 session.delete(chat)
             session.query(ApiKey).filter(ApiKey.user_id == user_id).delete(synchronize_session=False)
             session.query(AuthSession).filter(AuthSession.user_id == user_id).delete(synchronize_session=False)
@@ -681,7 +712,33 @@ class ChatDatabase:
         )
         for child in children:
             self._delete_session_tree(session, child)
+        self._delete_designs(session, chat.id)
+        self._delete_sub_agents(session, chat.id)
+        self._delete_browser_runs(session, chat.id)
         session.delete(chat)
+
+    @staticmethod
+    def _delete_designs(session, session_id: str) -> None:
+        tables = inspect(session.get_bind()).get_table_names()
+        for table in ("design_versions", "designs"):
+            if table in tables:
+                session.execute(text(f"DELETE FROM {table} WHERE session_id = :sid"), {"sid": session_id})  # noqa: S608
+
+    @staticmethod
+    def _delete_sub_agents(session, session_id: str) -> None:
+        if "sub_agent_groups" not in inspect(session.get_bind()).get_table_names():
+            return
+        groups = "SELECT id FROM sub_agent_groups WHERE session_id = :sid"
+        session.execute(text(f"DELETE FROM sub_agent_runs WHERE group_id IN ({groups})"), {"sid": session_id})  # noqa: S608
+        session.execute(text("DELETE FROM sub_agent_groups WHERE session_id = :sid"), {"sid": session_id})
+
+    @staticmethod
+    def _delete_browser_runs(session, session_id: str) -> None:
+        if "browser_runs" not in inspect(session.get_bind()).get_table_names():
+            return
+        runs = "SELECT id FROM browser_runs WHERE session_id = :sid"
+        session.execute(text(f"DELETE FROM browser_steps WHERE run_id IN ({runs})"), {"sid": session_id})  # noqa: S608
+        session.execute(text("DELETE FROM browser_runs WHERE session_id = :sid"), {"sid": session_id})
 
     def delete_user_chat_data(self) -> dict[str, int]:
         """Delete chat sessions, facts, instructions, and canvas items.
@@ -728,6 +785,9 @@ class ChatDatabase:
             if actor:
                 leftovers = leftovers.filter(ChatSession.user_id == actor)
             for chat in leftovers.all():
+                self._delete_designs(session, chat.id)
+                self._delete_sub_agents(session, chat.id)
+                self._delete_browser_runs(session, chat.id)
                 session.delete(chat)
             session.commit()
         return {
@@ -764,6 +824,11 @@ class ChatDatabase:
                 content = result.text
             except Exception:
                 pass  # graceful fallback — never block persistence
+
+        if msg_type == "query":
+            attachments = _pending_query_attachments.pop(session_id, None)
+            if attachments and not (metadata or {}).get("attachments"):
+                metadata = {**(metadata or {}), "attachments": attachments}
 
         with self.SessionLocal() as session:
             if not self._visible(session, session_id):

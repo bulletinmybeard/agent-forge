@@ -26,7 +26,14 @@ import time
 
 import httpx
 
-from agentforge.config import set_request_tinker, set_request_workdir, unpack_effort_override
+from agentforge.config import (
+    set_request_session_id,
+    set_request_tinker,
+    set_request_workdir,
+    unpack_effort_override,
+)
+from agentforge.sub_agents import extra_agent_slots
+from agentforge.timeouts import timeout_seconds
 from app.models.knowledge import CreateEntryRequest
 from app.services.knowledge_service import knowledge_service
 from web.server.identity import reset_current_user, set_current_user
@@ -43,8 +50,7 @@ AGENTFORGE_WEB_URL = os.environ.get("AGENTFORGE_WEB_URL", "http://localhost:8200
 _SERVICE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 _UPLOAD_DIR = os.path.join(_SERVICE_ROOT, "data", "uploads")
 
-_CHECK_TIMEOUT = 120  # seconds — Playwright can be slow
-_SCHEDULED_CMD_TIMEOUT = 120  # seconds
+_SCHEDULED_CMD_TIMEOUT = timeout_seconds("scheduled_command_worker_seconds", 120)
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +334,17 @@ def _get_agent_semaphore() -> asyncio.Semaphore:
     return _agent_semaphore
 
 
+# Sub-agents have their own slots, so they cannot hold up the user's next prompt.
+_sub_agent_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_sub_agent_semaphore() -> asyncio.Semaphore:
+    global _sub_agent_semaphore
+    if _sub_agent_semaphore is None:
+        _sub_agent_semaphore = asyncio.Semaphore(max(1, extra_agent_slots()))
+    return _sub_agent_semaphore
+
+
 async def run_agent_job_saq(
     ctx: dict,
     *,
@@ -375,12 +392,11 @@ async def _run_agent_job_saq(
 
     logger.info("SAQ worker queued agent job %s (session=%s, mode=%s)", job_id, session_id, mode)
 
-    sem = _get_agent_semaphore()
+    overrides = json.loads(overrides_json) if overrides_json else None
+    sem = _get_sub_agent_semaphore() if (overrides or {}).get("_sub_agent") else _get_agent_semaphore()
     async with sem:
         logger.info("SAQ worker starting agent job %s", job_id)
         _post_status(job_id, "running")
-
-        overrides = json.loads(overrides_json) if overrides_json else None
 
         try:
             await _execute_agent_job(ctx, job_id, session_id, query, mode, overrides)
@@ -739,6 +755,35 @@ def _apply_knowledge_scope(session_id: str | None, knowledge_collection: str | N
         set_request_knowledge_collection(coll)
 
 
+async def codex_exec_saq(ctx: dict, *, request: dict) -> dict:
+    """Run one ``codex exec`` for the Codex provider on this worker's host.
+
+    The queue carries data only (prompt/model/effort/images); the argv is
+    rebuilt here and the model name validated. Errors come back as
+    ``{"error": ...}`` so the caller raises a typed error, not a queue error.
+    """
+    from agentforge.backends.codex import CodexError, arun_codex_request
+
+    try:
+        return await arun_codex_request(request)
+    except CodexError as exc:
+        return {"error": str(exc)}
+
+
+async def gemini_exec_saq(ctx: dict, *, request: dict) -> dict:
+    """Run one ``agy`` call for the Gemini provider on this worker's host.
+
+    Data-only request; the argv is rebuilt here and the model name validated.
+    Errors come back as ``{"error": ...}`` so the caller raises a typed error.
+    """
+    from agentforge.backends.gemini import GeminiError, arun_gemini_request
+
+    try:
+        return await arun_gemini_request(request)
+    except GeminiError as exc:
+        return {"error": str(exc)}
+
+
 async def execute_tool_saq(
     ctx: dict,
     *,
@@ -811,6 +856,7 @@ async def execute_tool_saq(
     # to_thread copies the current context, so the tool sees this user and folder.
     user_token = set_current_user(user_id) if user_id else None
     set_request_workdir(workdir)
+    set_request_session_id(session_id)
     if session_id:
         from web.server.queue.jobs_common import WorkerSecretProvider
 

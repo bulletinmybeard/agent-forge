@@ -32,7 +32,11 @@ dispatch:
   #           @film jobs override this to 3600s (Simkl import + TMDB enrich).
   # Env AGENTFORGE_SAQ_TOOL_TIMEOUT / AGENTFORGE_SAQ_AGENT_TIMEOUT override.
   tool_timeout_seconds: 900
-  agent_timeout_seconds: 900
+  agent_timeout_seconds: 1920
+  # Jobs each per-role tools worker (shell, tools, `codex exec`) runs at once.
+  # Env AGENTFORGE_SAQ_TOOLS_CONCURRENCY overrides. Codex benchmark: 10 parallel
+  # `codex exec` runs, no rate limiting; latency doubled at 8+ in some waves.
+  tools_worker_concurrency: 8
 
 default_role: local
 
@@ -58,6 +62,7 @@ rules:
       - trip_publish
       - trip_get
       - wiki_place_image
+      - "design_*"
     role: remote
   - tools:
       - "film_*"
@@ -73,6 +78,12 @@ rules:
       - trending_media
       - multi_search
     role: remote
+  # Codex provider: `codex exec` runs where the CLI is installed + logged in
+  # (the Mac worker), never in the deployed containers.
+  - tools:
+      - codex_exec
+      - gemini_exec  # `agy` (Antigravity CLI), same host rule as codex_exec
+    role: local
   - tools:
       - "*"
     role: local

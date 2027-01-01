@@ -50,6 +50,12 @@ from .auth_api import router as auth_router
 from .auth_api import users_router as users_api_router
 from .botty_endpoint import router as botty_router
 from .botty_endpoint import set_database as set_botty_database
+from .browser import service as browser_service
+from .browser.api import host_router as browser_host_router
+from .browser.api import hub as browser_hub
+from .browser.api import internal_router as browser_internal_router
+from .browser.api import router as browser_api_router
+from .browser.database import BrowserDatabase
 from .canvas.api import init_canvas_api
 from .canvas.api import router as canvas_api_router
 from .canvas.database import CanvasDatabase
@@ -58,6 +64,10 @@ from .config import settings
 from .configs.api import router as configs_api_router
 from .connectors.api import router as connectors_api_router
 from .database import ChatDatabase
+from .design import service as design_service
+from .design.api import internal_router as design_internal_router
+from .design.api import router as design_api_router
+from .design.database import DesignDatabase
 from .model_catalog.api import router as model_catalog_router
 from .monitor_service import init_monitor, shutdown_monitor
 from .ownership import session_owned
@@ -65,6 +75,12 @@ from .permissions.api import router as permissions_api_router
 from .prompt_lab.database.manager import PromptLabDatabase
 from .scheduler_service import init_scheduler, shutdown_scheduler
 from .services.api import router as services_api_router
+from .sub_agents import events as sub_agent_events
+from .sub_agents import reply as sub_agent_reply
+from .sub_agents import service as sub_agents_service
+from .sub_agents.api import internal_router as sub_agents_internal_router
+from .sub_agents.api import router as sub_agents_api_router
+from .sub_agents.database import SubAgentDatabase
 from .tools_run_api import router as tools_run_api_router
 from .trips.api import init_trips
 from .trips.api import router as trips_router
@@ -227,6 +243,20 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Canvas disabled (canvas.enabled=false)")
 
+    design_db = DesignDatabase(db.db_path)
+    design_db.create_tables()
+    design_service.init(design_db)
+
+    sub_agents_service.init(SubAgentDatabase(db.db_path), db, ws_endpoint._enqueue_job)
+    sub_agents_service.on_change += [sub_agent_events.notify, sub_agent_reply.on_change]
+    sub_agents_sweep = asyncio.create_task(sub_agents_service.sweep_forever())
+
+    browser_runs = browser_service.BrowserService(
+        BrowserDatabase(db.db_path), db, browser_hub, Path(db.db_path).parent / "browser"
+    )
+    browser_service.init(browser_runs)
+    browser_sweep = asyncio.create_task(browser_runs.sweep_forever())
+
     # Initialise Botty — Session Awareness Layer
     if af_settings.botty.enabled:
         try:
@@ -238,6 +268,9 @@ async def lifespan(app: FastAPI):
         logger.info("Botty disabled (botty.enabled=false)")
 
     yield
+
+    sub_agents_sweep.cancel()
+    browser_sweep.cancel()
 
     # Shutdown monitor before closing
     try:
@@ -362,6 +395,19 @@ app.include_router(configs_api_router)
 # Canvas endpoints — gated by canvas.enabled in config.yaml
 if af_settings.canvas.enabled:
     app.include_router(canvas_api_router)
+
+# Pages built by @design
+app.include_router(design_api_router)
+app.include_router(design_internal_router)
+
+# Background sub-agents
+app.include_router(sub_agents_api_router)
+app.include_router(sub_agents_internal_router)
+
+# Live browser tests
+app.include_router(browser_host_router)
+app.include_router(browser_api_router)
+app.include_router(browser_internal_router)
 
 # Catalog API — unified model-metadata across LLM providers (Redis-cached)
 app.include_router(catalog_api_router)

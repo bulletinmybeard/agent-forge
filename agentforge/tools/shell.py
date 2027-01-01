@@ -35,9 +35,11 @@ from typing import IO, TYPE_CHECKING
 from chalkbox.logging.bridge import get_logger
 
 from agentforge.config import get_config, get_request_workdir
+from agentforge.timeouts import timeout_seconds
 from agentforge.tools.command_policy import evaluate
 from agentforge.tools.command_policy_store import get_effective_policy
 from agentforge.tools.filesystem import read_file
+from agentforge.tools.protected_paths import shell_denied
 
 from .registry import tool
 
@@ -623,6 +625,22 @@ _AGENT_TOOL_PREFIXES = (
 )
 
 
+# `ssh` and `health_check` are tools the model has, so the generic example below made it conclude
+# they were missing. Show the real call; the host is an alias from the user's context or ~/.ssh/config.
+_REMOTE_TOOL_HINTS = {
+    "ssh": (
+        "BLOCKED: 'ssh' is an agent tool, not a shell command. You have it: call the ssh tool as a "
+        "tool_call, e.g. ssh(host='myserver', command='uptime; df -h'). Pass the host alias only, with "
+        "no user, key or flags, and run one command string per host. Do not run ssh through shell."
+    ),
+    "health_check": (
+        "BLOCKED: 'health_check' is an agent tool, not a shell command. You have it: call it as a "
+        "tool_call, e.g. health_check(host='myserver'). It runs uptime, disk, memory and load in one "
+        "SSH connection. Do not run it through shell."
+    ),
+}
+
+
 def _detect_agent_tool_misuse(command: str) -> str | None:
     """If the shell command's first word is an agent tool name, return a
     corrective error string; otherwise return None.
@@ -642,6 +660,8 @@ def _detect_agent_tool_misuse(command: str) -> str | None:
     # Tools may have been wrapped in path-like prefixes (./tool, /usr/local/bin/tool);
     # strip down to the basename for matching.
     base = first.rsplit("/", 1)[-1]
+    if base in _REMOTE_TOOL_HINTS:
+        return _REMOTE_TOOL_HINTS[base]
     if base in _AGENT_TOOL_NAMES or base.startswith(_AGENT_TOOL_PREFIXES):
         return (
             f"BLOCKED: '{base}' is an agent tool function, not a CLI command. "
@@ -790,6 +810,10 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
         if not work_dir.is_dir():
             return f"Error: Working directory '{cwd}' does not exist."
 
+    denied = shell_denied(command, work_dir)
+    if denied:
+        return denied
+
     # A one-file cat is a read. Return the whole file in this turn instead of
     # making the model page through it with head/tail on later turns.
     cat_path = _bare_cat_path(command)
@@ -806,12 +830,12 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
     if timeout <= 0:
         timeout = _get_default_timeout()
 
-    # Enforce a hard minimum of 600s regardless of what the caller (or LLM) passed.
+    # Enforce a hard minimum (system_timeouts.shell_min_seconds) regardless of what the caller (or LLM) passed.
     # The LLM routinely passes conservative values like timeout=30 or timeout=60
     # which are far too short for many real-world commands (brew deps, find on large
-    # trees, etc.).  We never allow less than 600s — callers who need a shorter
+    # trees, etc.).  We never allow less than the minimum — callers who need a shorter
     # deadline should use subprocess directly.
-    _MIN_TIMEOUT = 600
+    _MIN_TIMEOUT = timeout_seconds("shell_min_seconds", 600)
     if timeout < _MIN_TIMEOUT:
         logger.debug("[shell] Enforcing minimum timeout: %ds → %ds", timeout, _MIN_TIMEOUT)
         timeout = _MIN_TIMEOUT
@@ -830,9 +854,10 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
         r"docker\s+build)\b",
         re.IGNORECASE,
     )
-    if _LONG_RUNNING.search(command) and timeout < 900:
-        logger.info("[shell] Auto-extending timeout %ds → 900s for long-running command", timeout)
-        timeout = 900
+    long_timeout = timeout_seconds("shell_long_running_seconds", 900)
+    if _LONG_RUNNING.search(command) and timeout < long_timeout:
+        logger.info("[shell] Auto-extending timeout %ds → %ds for long-running command", timeout, long_timeout)
+        timeout = long_timeout
 
     # Normalise rm flags for non-interactive use:
     #
@@ -844,7 +869,9 @@ def shell(command: str, cwd: str = "", timeout: int = 0) -> str:
     # • rm without -r should NOT have -f so "no such file" errors still surface
     #   via a non-zero exit code (rm -f silently returns 0 for missing files).
     #   rm -f somefile → rm somefile
-    _RM_RE = re.compile(r"\brm\s+(-[a-zA-Z]*(?:\s+-[a-zA-Z]*)*)", re.IGNORECASE)
+    # Whole short-flag tokens only: a bare `--` (end of options) must not be read as a flag, or
+    # `rm -v -- "$f"` turns into `rm -v- "$f"`.
+    _RM_RE = re.compile(r"\brm\s+(-[a-zA-Z]+(?:\s+-[a-zA-Z]+)*)(?=\s|$)", re.IGNORECASE)
 
     def _normalise_rm(m: re.Match) -> str:
         flags_str = m.group(1)

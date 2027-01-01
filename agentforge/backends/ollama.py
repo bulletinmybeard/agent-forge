@@ -12,6 +12,7 @@ from chalkbox.logging.bridge import get_logger
 from ollama import AsyncClient, Client
 
 from ..typing_utils import callable_name
+from ._leaked_calls import extract_leaked_calls
 from ._thinking import strip_inline_think
 from .base import Backend
 from .systemone import SystemOneError, build_systemone_body
@@ -312,7 +313,11 @@ class OllamaBackend(Backend):
                 for tc in raw.message.tool_calls
             ]
         elif content:
-            tool_calls = self._extract_tool_calls_from_text(content)
+            tool_calls, content = extract_leaked_calls(content)
+            if tool_calls:
+                logger.warning("ollama: recovered %d tool call(s) written as text", len(tool_calls))
+            else:
+                tool_calls = self._extract_tool_calls_from_text(content)
 
         return ChatResponse(
             content=content,
@@ -371,11 +376,12 @@ class OllamaBackend(Backend):
         for match in re.finditer(r"\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}", text, re.DOTALL):
             try:
                 obj = json.loads(match.group(0))
-                if isinstance(obj, dict) and "name" in obj:
+                # A name alone is not a call: a page's component props are JSON with a name too.
+                if isinstance(obj, dict) and "name" in obj and "arguments" in obj:
                     calls.append(
                         {
                             "name": obj["name"],
-                            "arguments": obj.get("arguments", {}),
+                            "arguments": obj["arguments"],
                         }
                     )
             except (json.JSONDecodeError, KeyError):

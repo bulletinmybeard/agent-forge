@@ -20,11 +20,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import uuid4
 
+from agentforge.timeouts import timeout_seconds
+from agentforge.tools.registry import AlwaysAsk
+
 from . import protocol
 
 # Shorter than make_sync_confirm_handler's outer join so the broker always
 # returns a ConfirmDecision instead of the handler hitting TimeoutError.
-CONFIRM_TIMEOUT_SECONDS = 290.0
+CONFIRM_TIMEOUT_SECONDS = float(timeout_seconds("confirm_wait_seconds", 290))
 
 
 @dataclass(frozen=True)
@@ -65,12 +68,16 @@ def unanswered_confirm_request(messages: list) -> dict | None:
         rid = str(meta.get("request_id") or "")
         if not rid:
             continue
+        if meta.get("auto_accepted") and msg_type == "confirm_prompt":
+            continue  # already accepted, stored for the record only
         if msg_type == "confirm_prompt" or meta.get("type") == "confirm.request":
             pending[rid] = {
                 "type": "confirm.request",
                 "request_id": rid,
                 "prompt": meta.get("prompt") or getattr(msg, "content", None) or "",
             }
+            if meta.get("kind"):
+                pending[rid]["kind"] = meta["kind"]
         elif msg_type in ("confirm_answer",) or meta.get("type") in (
             "confirm.response",
             "confirm.timeout",
@@ -116,6 +123,8 @@ class ConfirmationBroker:
 
         Called from the agent thread via ``run_coroutine_threadsafe``.
         """
+        if isinstance(prompt, AlwaysAsk):
+            ignore_auto_accept, kind = True, prompt.kind
         if not ignore_auto_accept:
             if not self.auto_accept and self.session_id:
                 from . import state as _state

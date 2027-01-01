@@ -32,6 +32,8 @@
         <string>redis://__REMOTE_HOST__:6379</string>
         <key>AGENTFORGE_WEB_URL</key>
         <string>http://__REMOTE_HOST__:8200</string>
+        <key>AGENTFORGE_INTERNAL_TOKEN</key>
+        <string>__INTERNAL_TOKEN__</string>
         <key>QDRANT_HOST</key>
         <string>__REMOTE_HOST__</string>
         <key>OLLAMA_HOST</key>

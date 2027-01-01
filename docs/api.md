@@ -23,7 +23,7 @@ Endpoints under `/internal/*` are a LAN-only worker bridge and are not part of t
 
 ## Authentication
 
-API-key auth is off by default (open). When `security.api_keys` is set (see [the auth section in the README](../README.md#authentication)), every HTTP and WebSocket request needs a key, except `GET /health`, `GET /api/health`, and the internal worker callbacks.
+Auth is off by default (open). Once an API key or the WebUI admin password is set, every HTTP and WebSocket request needs a key or a login cookie. [SECURITY.md](SECURITY.md#authentication) lists the few exceptions and shows how to create a key.
 
 - HTTP: send `Authorization: Bearer agf_...` or `X-API-Key: agf_...`.
 - WebSocket: browsers can't set headers, so pass the key as a `Sec-WebSocket-Protocol` subprotocol or a `?api_key=agf_...` query param.
@@ -500,6 +500,72 @@ The WebUI (and any reverse proxy in front of chat) must forward `/trips/` to thi
 
 See [modes.md](modes.md) (`@trip`) and [tools.md — OpenRouteService](tools.md#openrouteservice-trips).
 
+## Designs
+
+Pages built by `@design`. One per chat session, stored in the chat database and deleted with the session. Someone else's session answers `404`.
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| GET | `/api/design/{session_id}` | `{ "current": page or null, "versions": [...] }`. Versions are newest first, without HTML. |
+| GET | `/api/design/{session_id}/versions/{version}` | One version with its HTML. |
+| POST | `/api/design/{session_id}/revert` | Body: `{ "version": 2 }`. Copies that version to a new one. `422` when it is already current. |
+
+Each new version sends `{ "type": "design.updated", "version": 3, "title": "..." }` over `/ws/chat`. The web UI passes its component list as `overrides.design_catalogue` with a `@design` prompt.
+
+See [modes.md](modes.md) (`@design`) and [tools.md — Design](tools.md#design).
+
+## Browser runs
+
+Live tests of `@browser`. The runs, their steps and pictures belong to a chat session and are deleted with it. Someone else's session answers `404`.
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| GET | `/api/browser/hosts` | `{ "enabled": true, "machines": [...] }`. Machines with a browser that are online. |
+| GET | `/api/browser/{session_id}` | `{ "runs": [...], "open": {...} or null, "machines": [...] }`. Runs come with their steps. |
+| GET | `/api/browser/{session_id}/pictures/{step_id}` | The picture of a step (JPEG). Checks, failed steps and the last step have one. |
+| GET | `/api/browser/{session_id}/log/{what}` | `network` or `console` log of the open page. |
+| POST | `/api/browser/{session_id}/stop` | Stop the run and keep the browser open. |
+| POST | `/api/browser/{session_id}/close` | Close the browser. |
+
+`/ws/chat` gets `browser.updated` for each step and `browser.result` at the end of a run. A `@browser` prompt can name a machine as `overrides.browser_machine`.
+
+`/ws/browser/{session_id}` is the live view. The server sends JPEG pictures as binary messages, and `state`, `control`, `refused` and `browser.updated` as JSON. Send `{ "type": "next" }` after drawing a picture, or no more will come. `control.take` and `control.release` take and hand back control. While you have it, `{ "type": "input", "kind": "mouse" | "wheel" | "key" | "text", ... }` goes to the page.
+
+A finished run can become a test, or run again:
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| POST | `/api/browser/{session_id}/runs/{run_id}/export` | Body: `{ "steps": ["<step id>"], "language": "python" }` (or `javascript`, `typescript`). Returns the test file. |
+| POST | `/api/browser/{session_id}/runs/{run_id}/replay` | Runs the chosen steps again ("Try it"). Body: `{ "steps": [...], "passwords": {}, "allowed": [], "go": false }`. |
+
+Both answer `409` with the reason when they cannot.
+
+## Sub-agents
+
+Background runs started by `spawn_agents` (see [tools.md](tools.md#sub-agents)). Someone else's session answers `404`.
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| GET | `/api/sub-agents/{session_id}` | The groups of a chat with their runs. |
+| POST | `/api/sub-agents/runs/{run_id}/stop` | Stop one sub-agent. |
+| POST | `/api/sub-agents/groups/{group_id}/stop` | Stop a whole group. |
+
+## Users, logins and keys
+
+The login of the WebUI, and keys that belong to a user. `AGENTFORGE_ADMIN_USERNAME` and `AGENTFORGE_ADMIN_PASSWORD` set up the admin user.
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| POST | `/api/auth/login`, `/api/auth/logout` | Set or revoke the session cookie. Login needs no key. |
+| GET | `/api/auth/me` | Who is calling. |
+| GET, PUT | `/api/auth/instructions` | The caller's [model instructions](configuration.md#model-instructions). |
+| GET, POST | `/api/auth/keys` | List or create keys. The secret is only in the response that creates the key. |
+| DELETE | `/api/auth/keys/{key_id}` | Revoke a key. |
+| POST | `/api/auth/impersonate`, `/api/auth/impersonate/stop` | Admin: continue as another user, and back. |
+| GET, POST | `/api/users` | Admin: list or create users. |
+| PATCH, DELETE | `/api/users/{user_id}` | Admin: rename a user, set a password, or delete a user with their chats and keys. |
+| POST | `/api/user-data/delete` | Delete your chat sessions, attachments and conversation memory. Body: `{ "confirm": "delete" }`. |
+
 ## Film (Simkl link)
 
 OAuth link for the `@film` library's Simkl import (AUTH V2: authorization code + PKCE + client secret).
@@ -531,16 +597,18 @@ Grouped by subsystem. See the live `/docs` for full request/response schemas.
 | Schemas    | `/api/schemas*`                                                                                  | Global DB schema cache (Redis) for `@sql`.                                                       |
 | Scheduler  | `/api/scheduler/*`                                                                               | Cron-style recurring agent jobs (APScheduler).                                                   |
 | Monitor    | `/api/monitor/*`                                                                                 | Website-change monitors + checks.                                                                |
-| Connectors | `/api/connectors/*`                                                                              | Google (Gmail/Drive/BigQuery/YouTube) OAuth + GitLab token connections (see [connectors.md](connectors.md)). |
+| Connectors | `/api/connectors/*`                                                                              | Google (Gmail/Drive/BigQuery/YouTube) OAuth + GitLab and GitHub token connections (see [connectors.md](connectors.md)). |
 | Permissions | `/api/permissions/commands/*`, `/api/permissions/profiles/*`                                    | Shell/SSH command policy: YAML baseline + SQLite runtime overrides, named profiles (`tight`/`open`/user), dry-run validate (see [SECURITY.md](SECURITY.md#command-permissions-shell--ssh)). |
 | Tools run  | `/api/tools/run*`, `/api/tools/run-allowlist`                                                    | Direct allowlisted tool execution (no LLM); SAQ → tools worker or in-process (see [Direct tool run](#direct-tool-run)). |
 | Trips      | `/trips/{uuid}`, `/api/trips/{uuid}`, `/api/trips/{uuid}/route`                                  | Published `@trip` maps + JSON + re-route (see [Trips](#trips)). |
+| Browser runs | `/api/browser/{session_id}`, `.../pictures/{step_id}`, `.../log/{what}`, `.../stop`, `.../close`, `.../runs/{run_id}/export`, `.../runs/{run_id}/replay` | Live tests of `@browser` (see [Browser runs](#browser-runs)). |
+| Designs    | `/api/design/{session_id}`, `.../versions/{version}`, `.../revert`                               | Pages built by `@design` and their versions (see [Designs](#designs)). |
 | Film       | `/api/film/simkl/connect`, `/api/film/simkl/callback`                                            | Simkl OAuth link for the `@film` library (see [Film](#film-simkl-link)). |
 | Canvas     | `/api/canvas/*`                                                                                  | Per-session pinned-items workspace.                                                              |
 | Configs    | `/api/configs*`                                                                                  | Read-only view of whitelisted YAML config files.                                                 |
 | Services   | `/api/services*`                                                                                 | Container/service health dashboard + log tail/stream.                                            |
 | Catalog    | `/api/catalog/*`, `/api/model-catalog/*`                                                         | Provider/model metadata + cross-provider equivalence (see [model-catalog.md](model-catalog.md)). |
-| Misc       | `/api/{welcome,profiles,providers,agents,tools,skills,presets,commands,instructions,dry-run}` | UI-support + config-exposure endpoints. `GET /api/tools` is the runtime tool catalog (name, description, category). |
+| Misc       | `/api/{welcome,profiles,providers,effort-levels,agents,tools,skills,presets,commands,instructions,dry-run}` | UI-support + config-exposure endpoints. `GET /api/tools` is the runtime tool catalog (name, description, category). |
 
 Many of these exist to back the (separate) chat UI.
 The core developer surfaces are search/index (`:8100`), the `/ws/chat` WebSocket, and `/api/memory/*`.

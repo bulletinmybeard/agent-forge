@@ -53,6 +53,7 @@ dependencies = [
     "timezonefinder>=6.5.0",
     "uvicorn[standard]>=0.54.0",
     "jinja2>=3.1.6,<4.0.0",
+    "pillow (>=13.0.0,<14.0.0)",
 ]
 
 [project.optional-dependencies]
@@ -100,6 +101,9 @@ ruff = ">=0.17.1"
 pytest = ">=8.0.0"
 pytest-asyncio = ">=0.24.0"
 ty = ">=0.0.90,<0.1"
+
+[tool.pytest.ini_options]
+markers = ["slow_browser: starts a real Chrome"]
 
 [tool.ruff]
 line-length = 120

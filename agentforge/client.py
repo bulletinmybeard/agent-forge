@@ -167,6 +167,14 @@ def _build_backend(profile: AIProfile) -> Backend:
         from .backends.openai_compat import OpenAICompatibleBackend
 
         return OpenAICompatibleBackend(profile)
+    if provider == "codex":
+        from .backends.codex import CodexBackend
+
+        return CodexBackend(profile)
+    if provider == "gemini":
+        from .backends.gemini import GeminiBackend
+
+        return GeminiBackend(profile)
     raise ValueError(f"Unknown provider '{provider}' on profile '{profile.name}'")
 
 

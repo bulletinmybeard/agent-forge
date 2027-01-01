@@ -26,6 +26,27 @@ STICKY_MODES = frozenset(
     )
 )
 
+
+def classifier_last_mode(last_mode: str, overrides: dict | None) -> str:
+    """Mode the classifier treats as the previous turn's.
+
+    The WebUI's "Sticky @chat" sends ``overrides["sticky_chat"]``: each prompt is
+    routed fresh from chat, with no follow-up stickiness to the last routed mode.
+    Pops the flag so it does not reach the runner as an override.
+    """
+    if isinstance(overrides, dict) and overrides.pop("sticky_chat", False):
+        return "chat"
+    return last_mode
+
+
+def client_wants_classification(overrides: dict | None) -> bool:
+    """True when a pinned client (af) asked to have each prompt classified: ``overrides["route"] == "auto"``.
+
+    Pops the flag so it does not reach the runner as an override.
+    """
+    return isinstance(overrides, dict) and overrides.pop("route", None) == "auto"
+
+
 CHAT_ALIASES = {"@chat"}
 AGENT_ALIASES = {"@agent"}
 SEARCH_ALIASES = RAG_SEARCH_ALIASES
@@ -359,6 +380,12 @@ _CLIENT_SOURCE_MODES: dict[str, str] = {
     "afemail": "custom:afemail",
     "cli": "agent",
 }
+
+# Custom agents a client app is pinned to. The LLM router never offers them:
+# their own client reaches them without classification.
+CLIENT_PINNED_AGENT_IDS: frozenset[str] = frozenset(
+    mode.split(":", 1)[1] for mode in _CLIENT_SOURCE_MODES.values() if mode.startswith("custom:")
+)
 
 
 def pinned_client_mode(

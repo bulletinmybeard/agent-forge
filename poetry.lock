@@ -5029,4 +5029,4 @@ dev = ["pytest", "pytest-asyncio", "ruff", "ty"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "6b3aaf785790ee5da3671ce328425d7ef269ac9d2d161ee22c9c38d7bb0c64de"
+content-hash = "e4994bd96e4cf1b657406b340b1fa73d13876a988c625fdcc60b788c79c17a7b"

@@ -203,6 +203,16 @@ def agent_dispatch_timeout() -> float:
     return _dispatch_float("agent_timeout_seconds", "AGENTFORGE_SAQ_AGENT_TIMEOUT", 900.0)
 
 
+def tools_worker_concurrency() -> int:
+    """Jobs one per-role tools worker runs at once (shell, tools, ``codex exec``).
+
+    ``dispatch.tools_worker_concurrency`` in tool_routing.yaml (env
+    ``AGENTFORGE_SAQ_TOOLS_CONCURRENCY``). Defaults to 4; values below 1 fall back to it.
+    """
+    value = int(_dispatch_float("tools_worker_concurrency", "AGENTFORGE_SAQ_TOOLS_CONCURRENCY", 4.0))
+    return value if value >= 1 else 4
+
+
 def my_role() -> str:
     """Resolve this worker's role from ``AGENTFORGE_WORKER_ROLE``, else ``default_role``."""
     return os.environ.get("AGENTFORGE_WORKER_ROLE") or default_role()

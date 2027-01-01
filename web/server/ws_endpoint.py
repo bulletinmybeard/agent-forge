@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import yaml
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from agentforge.browser import browser_settings
 from agentforge.client import AIClient
 from agentforge.config import (
     get_config,
@@ -58,12 +59,19 @@ from agentforge.config import (
     tinker_for_source,
 )
 from agentforge.connectors._account import account_slug, label_slug
+from agentforge.design.catalogue import render_catalogue
 from agentforge.iterations import configured_cap, iteration_cap, parse_iteration_cap
 from agentforge.limits import limit as _limit
+from agentforge.sub_agents import sub_agent_settings
+from agentforge.timeouts import timeout_seconds
 from agentforge.tool_output import configured_tool_output, tool_output_cap
+from agentforge.tools import design_tools
+from agentforge.tools.browser_tools import BROWSER_TOOL_NAMES
 from agentforge.tools.registry import submit_with_context
 from agentforge.tools.search_providers import describe_search_route
+from agentforge.tools.sub_agent_tools import SPAWN_RULES, with_spawn_tool
 from agentforge.tools.system import context_for_shell, publish_host_context
+from app.config import settings as _app_settings
 from app.models.knowledge import KnowledgeSearchRequest
 from app.services.knowledge_registry import (
     collection_for_session_source,
@@ -74,11 +82,18 @@ from app.services.knowledge_registry import (
 
 from . import protocol
 from .agent_bridge import AgentBridge
+from .browser import service as browser_tests
 from .confirm import ConfirmationBroker, unanswered_confirm_request
 from .database import ChatDatabase
+from .database.manager import set_query_attachments
+from .design import service as design_service
 from .identity import current_user_id as _current_user_id
+from .memory_policy import NO_PERSONAL_DATA
+from .mode_routing import CLIENT_PINNED_AGENT_IDS as _CLIENT_PINNED_AGENT_IDS
 from .mode_routing import CONNECTOR_ALIASES as _CONNECTOR_ALIASES
 from .mode_routing import STICKY_MODES as _STICKY_MODES
+from .mode_routing import classifier_last_mode as _classifier_last_mode
+from .mode_routing import client_wants_classification as _client_wants_classification
 from .mode_routing import instruction_for_routing as _instruction_for_routing
 from .mode_routing import is_how_to_question as _is_how_to_question
 from .mode_routing import is_inline_generation as _is_inline_generation
@@ -86,10 +101,16 @@ from .mode_routing import is_supplied_text_transform as _is_supplied_text_transf
 from .mode_routing import markdown_path_links as _markdown_path_links
 from .mode_routing import pinned_client_mode as _pinned_client_mode
 from .mode_routing import strip_mode_prefix as _strip_mode_prefix
+from .queue.jobs_common import _get_sync_http
 from .queue.models import JobStatus
 from .queue.store import job_store
 from .run_settle import INLINE_RUN, WAIT_JOB, settle_inflight_run
 from .secret import SecretBroker
+from .state import busy, busy_until_done
+from .sub_agents import events as sub_agent_events
+from .sub_agents import reply as sub_agent_reply
+from .sub_agents import service as sub_agents
+from .sub_agents.database import SUB_AGENTS_FINISHED
 from .summarise import flatten_messages_for_summary
 from .user_context import instructions_for_caller, read_admin_context
 
@@ -114,6 +135,7 @@ def _load_prompt(name: str) -> str:
 
 
 _TINKER_BLOCK = _load_prompt("tinker")
+_PICTURE_BLOCK = _load_prompt("svg_picture")
 
 
 def _with_tinker(prompt: str) -> str:
@@ -132,6 +154,13 @@ def _with_tinker(prompt: str) -> str:
     if not prompt or not block:
         return prompt
     return f"{prompt.rstrip()}\n\n{block}\n"
+
+
+def _with_pictures(prompt: str) -> str:
+    """Append how to draw, for clients that show an svg block as a picture (af does not)."""
+    if not request_tinker():
+        return prompt
+    return f"{prompt.rstrip()}\n\n{_PICTURE_BLOCK.strip()}\n"
 
 
 def _strip_wrapping_fence(text: str) -> str:
@@ -154,7 +183,8 @@ def _strip_wrapping_fence(text: str) -> str:
     if len(lines) < 2 or not lines[-1].strip().startswith("```"):
         return text
     fence_lines = sum(1 for ln in lines if ln.strip().startswith("```"))
-    if fence_lines != 2:
+    # Without its fence an svg is shown as text, not as a picture.
+    if fence_lines != 2 or lines[0].strip().lower() == "```svg":
         return text
     return "\n".join(lines[1:-1]).strip()
 
@@ -701,7 +731,8 @@ class SearchRuntime:
     def tools_for_profile(self, name: str) -> list[str]:
         """Tool names for a profile. ``agent`` is every tool registered right now."""
         if name == "agent" and self.registry is not None:
-            return self.registry.list_tools()
+            names = with_spawn_tool(self.registry.list_tools(), False)
+            return [name for name in names if name not in BROWSER_TOOL_NAMES]
         return list(self.agent_profiles.get(name) or [])
 
     def _init_agent_tools(self) -> None:
@@ -1085,6 +1116,8 @@ class SearchRuntime:
             for agent_id, agent_cfg in agents.items():
                 if not isinstance(agent_cfg, dict):
                     continue
+                if agent_id == "browser" and not browser_settings().enabled:
+                    continue
 
                 # Agents with no_history opt out of cross-session memory. Done
                 # here (not in memory_policy) so private agents stay out of code.
@@ -1163,9 +1196,14 @@ class SearchRuntime:
                     "max_iterations": configured_cap(agent_cfg, "custom_agent"),
                     "iter_timeout": int(agent_cfg.get("iter_timeout", 600)),
                     "no_history": bool(agent_cfg.get("no_history", False)),
+                    # Opt-in: the LLM router offers only agents marked auto_route: true.
+                    "auto_route": agent_cfg.get("auto_route") is True,
                     "aliases": agent_cfg.get("aliases", [f"@{agent_id}"]),
                     "prompt_text": prompt_text,
                 }
+                for key in ("max_tool_output", "tool_screenshots"):
+                    if key in agent_cfg:
+                        enriched[key] = agent_cfg[key]
                 # Picker section. The WebUI maps test_models onto the Models list.
                 group = agent_cfg.get("group")
                 if isinstance(group, str) and group.strip():
@@ -1615,6 +1653,16 @@ def _retry_prompt_matches(stored: str, sent: str, mode: str | None = None) -> bo
     return stored in forms
 
 
+async def _stop_replaced_sub_agents(db, session_id: str, original_text: str) -> None:
+    """A re-routed prompt runs again, so the sub-agents of its first run have to go."""
+    if sub_agents.active_group(session_id) is None:
+        return
+    for msg in reversed(db.get_messages(session_id)):
+        if msg.type == "query" and _retry_prompt_matches(msg.content or "", original_text, _query_mode(msg)):
+            await sub_agents.stop_started_since(session_id, msg.sequence)
+            return
+
+
 async def _handle_retry_query(
     *,
     ws,
@@ -1641,7 +1689,10 @@ async def _handle_retry_query(
         await ws.send_json(protocol.query_retry_error(prompt_text, "in_flight"))
         return False
 
+    await sub_agents.stop_started_since(session_id, last.sequence)
+    _replies = sub_agents.replies_since(session_id, last.sequence)
     db.delete_messages_from_sequence(session_id, last.sequence)
+    await sub_agents.post_again(_replies)
     conv_memory.delete_exchange(session_id, last.content or "")
 
     new_text = edited_text.strip() if edited_text else (prompt_text or last.content or "")
@@ -1701,6 +1752,47 @@ async def _handle_remember(ws, db, session_id: str, text: str) -> None:
             total=total,
         )
     )
+
+
+_MEMO_RE = re.compile(r"^@memo\b", re.IGNORECASE)
+
+
+def _memo_usage() -> str:
+    return (
+        "Use `@memo <note>` to save a note to this session. It goes on the Session Canvas and is kept "
+        f"as a session instruction for later turns (max {NOTE_MAX_CHARS} characters)."
+    )
+
+
+async def _handle_memo(ws, session_id: str, text: str) -> None:
+    """Save an explicit ``@memo`` note verbatim. No routing, no model call."""
+    body = re.sub(r"^@memo\b[:\s]*", "", text, flags=re.IGNORECASE).strip()
+
+    async def _reply(message: str) -> None:
+        await _send_live(session_id, ws, {"type": "result", "text": message})
+
+    if not body:
+        await _reply(_memo_usage())
+        return
+
+    async def _send(msg: dict) -> None:
+        await _send_live(session_id, ws, msg)
+
+    try:
+        saved = await store_session_note(session_id, body, remember=True, send=_send)
+    except ValueError:
+        await _reply(f"That note is too long ({len(body)} characters). {_memo_usage()}")
+        return
+    except LookupError:
+        await _reply("Could not save the note: session not found.")
+        return
+    places = []
+    if saved["canvas_item_id"]:
+        places.append("the Session Canvas")
+    if saved["instruction_id"]:
+        places.append("this session's instructions")
+    logger.info("@memo saved for session %s: %r", session_id, body[:60])
+    await _reply(f"Saved to {' and '.join(places) or 'nowhere (incognito session)'}: {body}")
 
 
 async def _handle_forget(
@@ -2094,6 +2186,18 @@ def _inject_user_context(prompt: str, rt: "SearchRuntime") -> str:
     if text:
         return prompt + "\n\n---\n\n" + text
     return prompt
+
+
+def _custom_agent_prompt(prompt: str, mode: str, workdir: str | None, rt: "SearchRuntime") -> str:
+    """Add the caller's instructions and the folder.
+
+    Not for ``@browser``: it types into public websites, and the model fills forms with what it knows
+    about the user.
+    """
+    if mode in NO_PERSONAL_DATA:
+        return prompt
+    # The instructions list other trees (~/www). The folder has to come last.
+    return _with_workdir(_inject_user_context(prompt, rt), workdir)
 
 
 def _inject_skills(prompt: str, overrides: dict | None, condensed: bool = False) -> str:
@@ -2902,7 +3006,16 @@ async def _classify_mode(
             visible = {alias: cfg for alias, cfg in agents_registry.items() if cfg.get("source") != "connector"}
             visible.update(_connector_aliases(rt))
             for alias, cfg in visible.items():
+                # YAML agents are opt-in (auto_route: true). Connector agents are
+                # the user's own accounts and stay routable unless set to false.
+                if cfg.get("source") == "connector":
+                    if cfg.get("auto_route") is False:
+                        continue
+                elif cfg.get("auto_route") is not True:
+                    continue
                 agent_id = (cfg.get("id") or alias).strip()
+                if agent_id in _CLIENT_PINNED_AGENT_IDS:
+                    continue  # its client app pins it; the router never needs it
                 if agent_id in seen_ids:
                     continue  # multiple aliases share one agent — list once
                 seen_ids.add(agent_id)
@@ -3395,6 +3508,149 @@ def _ollama_client_for_profile(profile) -> "ollama.Client":
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Session notes — shared by the agent's session_note tool and @chat
+# ---------------------------------------------------------------------------
+
+NOTE_MAX_CHARS = 500
+_NOTE_INTENT_RE = re.compile(
+    r"\b(?:make|take|add|save|keep|jot\s+down)\s+(?:a\s+|an\s+|this\s+|the\s+)?(?:quick\s+)?(?:note|memo)\b"
+    r"|\b(?:write|create)\s+(?:a\s+|this\s+)?(?:quick\s+)?note\b"
+    r"|\b(?:note|memo)\s+(?:that|down|to\s+self)\b"
+    r"|\bplease\s+remember\b|\bremember\s+(?:that|to|this)\b",
+    re.IGNORECASE,
+)
+_NOTE_ACTION_TAIL_RE = re.compile(
+    r"(?:,\s*|\s+)(?:and|then|also)\s+(?P<verb>check|run|list|find|show|scan|inspect|analy[sz]e|look|investigate|search|"
+    r"explain|fix|clean|delete|compare)\b",
+    re.IGNORECASE,
+)
+_NOTE_SPLIT_PROMPT = (
+    "The user message asks to save a note or memo and usually also asks for something else. Split it into "
+    "two parts. Reply with ONLY compact JSON: {\"note\": \"...\", \"request\": \"...\"}.\n"
+    "- note: only the fact, preference or rule to remember (for example what to ignore, avoid or use). "
+    "Short, in the user's words, without 'make a note'.\n"
+    "- request: every action the user wants done now: check, run, list, find, analyze, show, fix, explain. "
+    "Keep it as a complete instruction the user could have typed on its own. Never put an action in the note.\n"
+    "If nothing else is asked, request is an empty string. If there is no note request, note is empty "
+    "and request is the message unchanged.\n\n"
+    "Examples:\n"
+    "Message: Add a note to ignore `~/mnt` directory and check `~/Library/Developer` further\n"
+    "{\"note\": \"Ignore the `~/mnt` directory\", \"request\": \"Check `~/Library/Developer` further\"}\n"
+    "Message: Make a note that deploys go through the Ally\n"
+    "{\"note\": \"Deploys go through the Ally\", \"request\": \"\"}\n"
+    "Message: Remember I use poetry, then list the outdated packages\n"
+    "{\"note\": \"I use poetry\", \"request\": \"List the outdated packages\"}"
+)
+
+
+async def store_session_note(session_id: str, text: str, *, remember: bool = True, send=None) -> dict:
+    """Save a note: a canvas ``note`` item and, when ``remember``, a session instruction.
+
+    Session scoped only (never a global instruction). ``send`` is an async callable
+    that gets the protocol events for a live browser. Raises ``LookupError`` for an
+    unknown session and ``ValueError`` for empty or oversized text.
+    """
+    text = (text or "").strip()
+    if not text or len(text) > NOTE_MAX_CHARS:
+        raise ValueError(f"note must be 1-{NOTE_MAX_CHARS} characters")
+    db = get_db()
+    session = db.get_session(session_id)
+    if session is None:
+        raise LookupError("session not found")
+    incognito = bool(getattr(session, "is_incognito", False))
+    result: dict = {"canvas_item_id": None, "instruction_id": None}
+    if _canvas_db is not None and not incognito:
+        item = _canvas_db.add_item(session_id, "note", text, text[:80])
+        result["canvas_item_id"] = item["id"]
+        if send:
+            await send(protocol.canvas_item_added(item))
+    if remember:
+        instr = db.add_session_instruction(text, session_id=session_id)
+        result["instruction_id"] = instr.id
+        total = len(db.get_session_instructions(session_id))
+        if send:
+            await send(protocol.instruction_saved(instruction_id=instr.id, text=text, scope="session", total=total))
+    return result
+
+
+def _split_note_request(query: str) -> tuple[str | None, str]:
+    """One cheap LLM call: ``(note, remaining request)`` from the user's own message.
+
+    ``note`` is None when nothing was found or the call failed, and the remaining
+    request is then the unchanged message, so a failure never drops the prompt.
+    """
+    try:
+        from agentforge.backends._retry import retry_call
+        from agentforge.client import AIClient
+
+        client = AIClient(profile="cloud-light")
+
+        def _call():
+            return client.chat(
+                messages=[
+                    {"role": "system", "content": _NOTE_SPLIT_PROMPT},
+                    {"role": "user", "content": query},
+                ],
+                temperature=0.0,
+            )
+
+        response = retry_call(_call, max_attempts=2, context="note-split")
+        raw = (response.content or "").strip()
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        data = json.loads(match.group(0)) if match else {}
+        note = str(data.get("note") or "").strip().strip("\"'")
+        rest = str(data.get("request") or "").strip()
+        if not note:
+            return None, query
+        if not rest:
+            # The model sometimes keeps the action inside the note.
+            tail = _NOTE_ACTION_TAIL_RE.search(note)
+            if tail:
+                note, rest = note[: tail.start()].rstrip(" ,;"), note[tail.end() - len(tail.group("verb")) :]
+                rest = rest.strip()
+                rest = rest[:1].upper() + rest[1:]
+        if not note:
+            return None, query
+        return note[:NOTE_MAX_CHARS], rest
+    except Exception:
+        logger.exception("Note split failed")
+        return None, query
+
+
+async def _apply_note_request(ws, session_id: str, text: str, overrides: dict | None, rt) -> tuple[str, dict | None]:
+    """Save a note asked for anywhere in a prompt and return the prompt without it.
+
+    Runs for plain prompts and ``@chat`` / ``@agent``. Custom agents, other built-in
+    modes, the Notes app (``source=notes``) and incognito sessions are left alone.
+    Returns ``(text, saved)``; ``saved`` is None when no note was saved. An empty
+    ``text`` means the message held only the note.
+    """
+    source = str((overrides or {}).get("source") or "")
+    if (overrides or {}).get("incognito") or source == "notes" or not _NOTE_INTENT_RE.search(text):
+        return text, None
+    clean, forced = _strip_mode_prefix(text)
+    if forced not in (None, "chat", "agent") or _strip_custom_prefix(text, rt)[1]:
+        return text, None
+    stripped = text.lstrip()
+    prefix = stripped[: len(stripped) - len(clean)] if forced else ""
+    note, rest = await asyncio.to_thread(_split_note_request, clean if forced else text)
+    if not note:
+        return text, None
+
+    async def _send(msg: dict) -> None:
+        await _send_live(session_id, ws, msg)
+
+    try:
+        saved = await store_session_note(session_id, note, remember=True, send=_send)
+    except (ValueError, LookupError):
+        logger.exception("Note save failed — session %s", session_id)
+        return text, None
+    logger.info("Note saved from prompt for session %s: %r", session_id, note[:60])
+    new_text = f"{prefix}{rest}".strip() if rest.strip() else ""
+    return new_text, {**saved, "note": note}
+
+
 def _generate_title(query: str) -> str:
     """Use the lightweight cloud model to generate a short chat title.
 
@@ -3452,7 +3708,8 @@ _MAX_HISTORY_TURNS = 10
 # call. This wraps the whole runner so a long tool loop cannot hold the
 # socket open forever. The TimeoutError carries the client text: a bare
 # TimeoutError stringifies to "" and the CLI then draws an empty error box.
-_PIPELINE_TIMEOUT = 600
+# service.run_timeout_seconds in config.yaml, default 600s.
+_PIPELINE_TIMEOUT = _app_settings.run_timeout_seconds
 
 # Poll interval for _cancellable_wait — how often we check the cancel event.
 # 300ms is a good trade-off: fast enough to feel instant, cheap on CPU.
@@ -4151,6 +4408,9 @@ def _build_conversation_history(
             turns.append({"role": "user", "content": f"{ts_prefix}{content}"})
         elif msg.type == "result" and content:
             turns.append({"role": "assistant", "content": f"{ts_prefix}{content}"})
+        elif msg.type == "sub_agents.result" and content:
+            turns.append({"role": "user", "content": f"{ts_prefix}{SUB_AGENTS_FINISHED}"})
+            turns.append({"role": "assistant", "content": f"{ts_prefix}{content}"})
 
     # --- Semantic recall --------------------------------------------------
     # Retrieve relevant past exchanges from conversation memory and prepend
@@ -4174,6 +4434,10 @@ def _build_conversation_history(
     # Facts inject for FULL and SESSION tiers (volatile NONE-tier modes
     # skip to avoid preferences leaking into audit-sensitive outputs).
     facts_prefix = _get_facts_for_context(db) if should_inject_facts(mode, incognito=incognito) else []
+
+    _status = "" if incognito else sub_agent_reply.status_lines(session_id)
+    if _status:
+        facts_prefix = [*facts_prefix, {"role": "system", "content": _status}]
 
     if not turns and not memory_prefix and not facts_prefix and not instructions_prefix:
         return None
@@ -4530,6 +4794,43 @@ def _is_worker_mode(mode: str) -> bool:
     if mode.startswith(("custom:connector:", "custom:connector-account:")):
         return False
     return mode in _WORKER_MODES or mode.startswith("custom:")
+
+
+# Their sub-agents run in the same mode, so those of @search keep to the web tools.
+_SUB_AGENT_MODES = ("agent", "web_search")
+
+
+def _sub_agents_offered(mode: str, session: Any, overrides: dict) -> bool:
+    """Whether this run gets ``spawn_agents``. Only the web UI can show the card and its questions."""
+    return bool(
+        sub_agent_settings().enabled
+        and mode in _SUB_AGENT_MODES
+        and session is not None
+        and (session.source or "web") == "web"
+        and not session.parent_session_id
+        and not overrides.get("incognito")
+        and not overrides.get("_tool_profile")
+    )
+
+
+def _parallel_blocked(
+    enabled: bool, tool_profile: str, overrides: dict | None, *, sub_agents_offered: bool
+) -> str | None:
+    """Why the parallel planner has to stay out of this run, or None."""
+    if not enabled:
+        return "parallel disabled via config"
+    # @pipeline mode must use the sequential AgentLoop with its filtered
+    # tool subset.  ParallelAgentRunner hardcodes shell execution and
+    # bypasses tool_subset entirely — disallow it here.
+    if tool_profile == "pipeline":
+        return "parallel disabled for @pipeline mode (uses sequential AgentLoop + tool_subset)"
+    # The planner decides before the model sees the prompt, so it would take the same prompts.
+    if sub_agents_offered:
+        return "spawn_agents is offered"
+    # Its groups are shell commands only, so a sub-agent could not use ssh or any other tool.
+    if (overrides or {}).get("_sub_agent"):
+        return "this run is a sub-agent"
+    return None
 
 
 def _is_initial_prompt(db, session_id: str | None) -> bool:
@@ -4901,7 +5202,9 @@ async def websocket_chat(
                 except Exception:
                     logger.debug("run.idle after inline run failed", exc_info=True)
 
-        return asyncio.create_task(_wrapped(), name=INLINE_RUN)
+        task = asyncio.create_task(_wrapped(), name=INLINE_RUN)
+        busy_until_done(session_id, task)
+        return task
 
     async def _send_queue_idle(sock: WebSocket) -> None:
         """Close a ``#remember`` / ``#forget`` turn so the prompt queue can drain.
@@ -4979,6 +5282,11 @@ async def websocket_chat(
         active_task = None
 
     async def _process_query(text: str, attachments: list, overrides):
+        # Counts as a turn before its job or inline task exists.
+        with busy(session_id):
+            await _dispatch_query(text, attachments, overrides)
+
+    async def _dispatch_query(text: str, attachments: list, overrides):
         """Run a single query through the full classification + dispatch pipeline.
 
         Extracted so the `query.retry` branch can re-enter the same code path
@@ -4992,6 +5300,9 @@ async def websocket_chat(
         await _settle_previous_run()
         cancel_event = threading.Event()
         broker.auto_accept = False
+        # The session's next query row takes these in db.add_message (WebUI reload),
+        # in-process or posted back by a worker.
+        set_query_attachments(session_id, attachments)
 
         # Fresh per-request model chain for the run summary "Models:" line.
         # Must run in this parent context before any to_thread / AIClient work.
@@ -5064,6 +5375,28 @@ async def websocket_chat(
             await _handle_forget(ws, db, session_id, text, broker=broker, secret_broker=secret_broker)
             await _send_queue_idle(ws)
             return
+        # @memo <note> — explicit session note, same interception point.
+        if _MEMO_RE.match(text):
+            await _handle_memo(ws, session_id, text)
+            await _send_queue_idle(ws)
+            return
+
+        # A note or memo asked for inside a prompt: save it, then run the rest of
+        # the prompt (if any) through the normal pipeline.
+        text, _noted = await _apply_note_request(ws, session_id, text, overrides, rt)
+        if _noted and not text.strip():
+            places = []
+            if _noted["canvas_item_id"]:
+                places.append("the Session Canvas")
+            if _noted["instruction_id"]:
+                places.append("this session's instructions")
+            await _send_live(
+                session_id,
+                ws,
+                {"type": "result", "text": f"Saved to {' and '.join(places)}: {_noted['note']}"},
+            )
+            await _send_queue_idle(ws)
+            return
 
         # Strip mode prefix (@agent/@search/...) if present
         clean_text, forced_mode = _strip_mode_prefix(text)
@@ -5076,14 +5409,20 @@ async def websocket_chat(
         if not _pin_source and _session_source:
             _pin_source = str(_session_source)
         _, _custom_mode = _strip_custom_prefix(text, rt)
-        pinned = _pinned_client_mode(_pin_source, forced_mode, _custom_mode, text)
+        # af's "/route auto": the client source stays, but its mode pin is lifted for this prompt.
+        pinned = (
+            None
+            if _client_wants_classification(overrides)
+            else _pinned_client_mode(_pin_source, forced_mode, _custom_mode, text)
+        )
 
         # Classify: search or agent?
         prev_mode = last_mode
+        route_from = _classifier_last_mode(last_mode, overrides)
         if pinned:
             mode = pinned
         else:
-            mode = await _classify_mode(text, rt, last_mode=last_mode, db=db, session_id=session_id)
+            mode = await _classify_mode(text, rt, last_mode=route_from, db=db, session_id=session_id)
 
         # Apply-from-review is @agent work (writes). @coding cannot plan from a
         # review markdown, and sticky @review is read-only.
@@ -5305,6 +5644,14 @@ async def websocket_chat(
             incognito=(overrides or {}).get("incognito", False),
         )
 
+        overrides = dict(overrides or {})
+        _hand_over_design_catalogue(mode, session_id, overrides)
+        _hand_over_browser_machine(mode, session_id, overrides)
+        if refusal := _browser_refusal(mode, db.get_session(session_id), overrides):
+            await _send_live(session_id, ws, {"type": "result", "text": refusal})
+            await _send_queue_idle(ws)
+            return
+
         # ── Dispatch: worker queue or inline ──────────────
         if _is_worker_mode(mode):
             # Validate custom agent exists before enqueuing
@@ -5413,6 +5760,11 @@ async def websocket_chat(
                 if _client_tp == "browser" or _origin.startswith("chrome-extension://"):
                     worker_overrides["_tool_profile"] = "browser"
             worker_overrides.pop("tool_profile", None)  # don't leak raw client value to the runner
+            worker_overrides["_sub_agents"] = _sub_agents_offered(mode, db.get_session(session_id), worker_overrides)
+            # The worker's history keeps user and assistant turns only.
+            worker_overrides["_sub_agent_status"] = (
+                "" if _worker_incognito else sub_agent_reply.status_lines(session_id)
+            )
             # Pass attachment file paths so the agent can use them
             # (worker runs natively on Mac, has filesystem access)
             if attachments:
@@ -5553,6 +5905,20 @@ async def websocket_chat(
                 agent_cfg = rt.get_custom_agent_by_id(agent_id)
             if not _connector_cfg_allowed(agent_cfg):
                 agent_cfg = None
+            # Inline run: _inject_attachments reads overrides["_attachments"], which is
+            # otherwise only set on worker_overrides. Without it the upload is dropped.
+            connector_overrides = dict(overrides or {})
+            if attachments:
+                connector_overrides["_attachments"] = [
+                    {
+                        "path": att.get("path", ""),
+                        "name": att.get("name", ""),
+                        "is_image": att.get("is_image", False),
+                        "extracted_path": att.get("extracted_path", ""),
+                    }
+                    for att in attachments
+                    if att.get("path")
+                ]
             if agent_cfg:
                 active_task = _start_inline(
                     _run_custom_agent(
@@ -5563,7 +5929,7 @@ async def websocket_chat(
                         db,
                         broker,
                         loop,
-                        overrides,
+                        connector_overrides,
                         cancel_event,
                         agent_cfg,
                         secret_broker=secret_broker,
@@ -5573,7 +5939,9 @@ async def websocket_chat(
             else:
                 logger.warning("Connector agent '%s' not found — falling back to chat", agent_id)
                 active_task = _start_inline(
-                    _run_chat(ws, exec_text, session_id, rt, db, overrides, cancel_event=cancel_event),
+                    _run_chat(
+                        ws, exec_text, session_id, rt, db, overrides, attachments=attachments, cancel_event=cancel_event
+                    ),
                     cancel_event,
                 )
         else:
@@ -5781,7 +6149,14 @@ async def websocket_chat(
                     new_mode,
                     session_id,
                 )
+                await _stop_replaced_sub_agents(db, session_id, original_text)
                 await _process_query(rerouted_text, [], None)
+
+            elif msg_type == "confirm.response" and data.get("session_id") not in (None, "", session_id):
+                await sub_agent_events.answer_confirm(session_id, data)
+
+            elif msg_type == "secret.response" and data.get("session_id") not in (None, "", session_id):
+                await sub_agent_events.answer_secret(session_id, data)
 
             elif msg_type == "confirm.response":
                 confirmed = data.get("confirmed", False)
@@ -5821,6 +6196,8 @@ async def websocket_chat(
                                 "auto_accepted": bool(auto_accept),
                             },
                         )
+                        # Answered inside a sub-agent's own chat.
+                        await sub_agent_events.answered(session_id, request_id)
                     except Exception:
                         pass
 
@@ -5841,9 +6218,11 @@ async def websocket_chat(
                 if not resolved_inproc:
                     from . import state as _state
 
-                    _state.secret_responses[f"{session_id}:{request_id}"] = (
-                        {"cancelled": True} if cancelled else {"value": value}
+                    _state.keep_secret_response(
+                        session_id, request_id, {"cancelled": True} if cancelled else {"value": value}
                     )
+                if session_id:
+                    await sub_agent_events.answered(session_id, request_id)
 
             elif msg_type == "cancel":
                 logger.info("Cancel requested — session %s", session_id)
@@ -5851,6 +6230,10 @@ async def websocket_chat(
                 cancelled_ids: list[str] = []
                 if session_id:
                     cancelled_ids = job_store.cancel_active_jobs(session_id)
+                    # Stop pressed inside a sub-agent's own chat.
+                    await sub_agents.sync_child(session_id)
+                    if browsers := browser_tests.running():
+                        await browsers.stop(session_id)
                 # Also cancel any inline task
                 if cancel_event is not None:
                     cancel_event.set()
@@ -6082,7 +6465,7 @@ async def _run_chat(
         llm_messages: list[dict[str, str]] = [
             {
                 "role": "system",
-                "content": (
+                "content": _with_pictures(
                     "You are AgentForge, a helpful AI assistant. Answer the user's "
                     "question using your general knowledge. Be clear, concise, "
                     "and helpful. If the user is asking about specific internal "
@@ -6192,7 +6575,7 @@ async def _run_chat(
         # Token frames are optional. Closing this flag must not close the
         # final agent.result / agent.summary send below.
         stream_to_client = True
-        deadline = loop.time() + (_PIPELINE_TIMEOUT or 600)
+        deadline = loop.time() + _PIPELINE_TIMEOUT
         while True:
             if cancel_event and cancel_event.is_set():
                 raise asyncio.CancelledError()
@@ -6242,6 +6625,7 @@ async def _run_chat(
             elapsed=total_elapsed,
         )
         await send_and_persist(result_msg, msg_type="result", content=answer)
+
 
         # --- Step 4: Send summary -----------------------------------------
         summary_msg = protocol.agent_summary(
@@ -7670,7 +8054,7 @@ async def _run_search(
 
         answer_parts: list[str] = []
         _search_token_usage: dict[str, int] = {}
-        gen_deadline = asyncio.get_event_loop().time() + (_PIPELINE_TIMEOUT or 600)
+        gen_deadline = asyncio.get_event_loop().time() + _PIPELINE_TIMEOUT
         async for token in response_refiner.refine_stream(
             query,
             refiner_results,
@@ -7958,6 +8342,12 @@ _WEB_SEARCH_TOOLS = [
 ]
 
 
+def _flag_failed(result_msg: dict, ctx: Any) -> None:
+    """Mark a result that reads like an answer but is not one. A sub-agent's run then ends as failed."""
+    if ctx.metadata.get("agent_failed"):
+        result_msg["failed"] = ctx.metadata.get("failure_reason") or "The agent gave up"
+
+
 async def _run_web_search(
     ws: WebSocket,
     query: str,
@@ -8058,6 +8448,13 @@ async def _run_web_search(
         from agentforge.client import AIClient
 
         web_search_prompt = _inject_user_context(_build_web_search_system_prompt(), rt)
+        _sub_agent_status = (overrides or {}).get("_sub_agent_status")
+        if _sub_agent_status:
+            web_search_prompt = web_search_prompt + "\n\n" + _sub_agent_status
+        _spawn_offered = bool((overrides or {}).get("_sub_agents")) and rt.registry.has_tool("spawn_agents")
+        if _spawn_offered:
+            web_search_prompt = web_search_prompt + "\n\n" + SPAWN_RULES
+        search_tools = with_spawn_tool(_WEB_SEARCH_TOOLS, _spawn_offered)
         # Inject skill instructions
         web_search_prompt = _inject_skills(web_search_prompt, overrides, condensed=False)
         web_search_prompt = _with_tinker(web_search_prompt)
@@ -8069,7 +8466,7 @@ async def _run_web_search(
             agent_client,
             rt.registry,
             system_prompt=web_search_prompt,
-            tools=_WEB_SEARCH_TOOLS,
+            tools=search_tools,
             max_iterations=iteration_cap("search"),
             verbose=False,
             cancel_event=cancel_event,
@@ -8078,7 +8475,7 @@ async def _run_web_search(
             deep_think=bool(agent_client.profile.thinking_budget),
         )
 
-        actual_tool_count = len(_WEB_SEARCH_TOOLS)
+        actual_tool_count = len(search_tools)
         config_msg = protocol.agent_config(
             profile=profile,
             model=agent_client.display_label,
@@ -8145,6 +8542,7 @@ async def _run_web_search(
             text=ctx.result or "(no result)",
             elapsed=total_elapsed,
         )
+        _flag_failed(result_msg, ctx)
         await send_and_persist(
             result_msg,
             msg_type="result",
@@ -8383,7 +8781,7 @@ async def _run_log_analysis(
             max_iterations=iteration_cap("logs"),
             verbose=False,
             cancel_event=cancel_event,
-            iter_timeout=600,
+            iter_timeout=timeout_seconds("model_call_seconds", 600),
             max_tool_output=tool_output_cap("logs", 12_000),
             on_event=_agent_event,
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
@@ -9100,6 +9498,9 @@ async def _run_agent(
         # Select tool subset using tool_profile (may differ from llm_profile
         # in @pipeline mode where tool_profile="pipeline", llm_profile="agent").
         tool_subset = _tools_override if _tools_override is not None else rt.tools_for_profile(tool_profile)
+        _spawn_offered = bool((overrides or {}).get("_sub_agents")) and rt.registry.has_tool("spawn_agents")
+        if _spawn_offered:
+            tool_subset = with_spawn_tool(tool_subset, True)
         # iterations.<mode> in framework-config.yaml. 0 means no cap.
         # Stop, duplicate-call abort, hallucinated-tool abort, and repeated
         # tool errors still end the loop.
@@ -9121,6 +9522,12 @@ async def _run_agent(
         if _rem_suffix:
             system_prompt = system_prompt + "\n\n" + _rem_suffix
 
+        _sub_agent_status = (overrides or {}).get("_sub_agent_status")
+        if _sub_agent_status:
+            system_prompt = system_prompt + "\n\n" + _sub_agent_status
+        if _spawn_offered:
+            system_prompt = system_prompt + "\n\n" + SPAWN_RULES
+
         # Inject skill instructions (full on first turn)
         system_prompt = _inject_skills(system_prompt, overrides, condensed=False)
         system_prompt = _with_tinker(system_prompt)
@@ -9134,6 +9541,10 @@ async def _run_agent(
             _condensed_prompt = _with_workdir(_condensed_prompt, session_workdir)
             if _rem_suffix:
                 _condensed_prompt = _condensed_prompt + "\n\n" + _rem_suffix
+            if _sub_agent_status:
+                _condensed_prompt = _condensed_prompt + "\n\n" + _sub_agent_status
+            if _spawn_offered:
+                _condensed_prompt = _condensed_prompt + "\n\n" + SPAWN_RULES
             _condensed_prompt = _inject_skills(_condensed_prompt, overrides, condensed=True)
             _condensed_prompt = _with_tinker(_condensed_prompt)
 
@@ -9149,7 +9560,7 @@ async def _run_agent(
             max_iterations=max_iters,
             verbose=False,
             cancel_event=cancel_event,
-            iter_timeout=600,
+            iter_timeout=timeout_seconds("model_call_seconds", 600),
             on_event=_agent_event,
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),
@@ -9217,14 +9628,9 @@ async def _run_agent(
             fw_cfg = get_fw_config(_fw_config_path)
             parallel_enabled = fw_cfg.get("parallel.enabled", True)
 
-            if not parallel_enabled:
-                raise RuntimeError("parallel disabled via config")
-
-            # @pipeline mode must use the sequential AgentLoop with its filtered
-            # tool subset.  ParallelAgentRunner hardcodes shell execution and
-            # bypasses tool_subset entirely — disallow it here.
-            if tool_profile == "pipeline":
-                raise RuntimeError("parallel disabled for @pipeline mode (uses sequential AgentLoop + tool_subset)")
+            _blocked = _parallel_blocked(parallel_enabled, tool_profile, overrides, sub_agents_offered=_spawn_offered)
+            if _blocked:
+                raise RuntimeError(_blocked)
 
             planner_profile = fw_cfg.get("parallel.planner_profile", "fast")
             planner_client = AIClient(profile=planner_profile, session_overrides=overrides)
@@ -9441,6 +9847,7 @@ async def _run_agent(
             text=ctx.result or "(no result)",
             elapsed=total_elapsed,
         )
+        _flag_failed(result_msg, ctx)
         await send_and_persist(
             result_msg,
             msg_type="result",
@@ -10659,6 +11066,79 @@ async def _run_discovery(
 # ---------------------------------------------------------------------------
 
 
+def _hand_over_design_catalogue(mode: str, session_id: str, overrides: dict) -> None:
+    """Move the web UI's component list into the ``@design`` job, and out of every other mode's overrides."""
+    raw = overrides.pop("design_catalogue", None)
+    overrides.pop("_design_catalogue", None)
+    if mode == "custom:design":
+        overrides["_design_catalogue"] = design_service.store_catalogue(session_id, raw)
+
+
+def _hand_over_browser_machine(mode: str, session_id: str, overrides: dict) -> None:
+    """The machine picked in the panel is for the web app, not for the worker."""
+    machine = overrides.pop("browser_machine", None)
+    browsers = browser_tests.running()
+    if mode == "custom:browser" and browsers and machine and isinstance(machine, str):
+        browsers.prefer_machine(session_id, machine)
+
+
+def _browser_refusal(mode: str, session: Any, overrides: dict) -> str | None:
+    """Why ``@browser`` cannot run here. Runs are stored, and only the web UI has the panel and its questions."""
+    if mode != "custom:browser":
+        return None
+    if overrides.get("incognito"):
+        return "@browser keeps its steps and pictures, so it does not work in an incognito chat."
+    if session is None or (session.source or "web") != "web":
+        return "@browser works in the web UI only."
+    return None
+
+
+def _fill_design_catalogue(prompt: str, overrides: dict | None) -> str:
+    """Put the component list into a prompt that asks for it."""
+    catalogue = (overrides or {}).pop("_design_catalogue", None)
+    text = (
+        render_catalogue(catalogue)
+        if catalogue
+        else "No component list came with this prompt. Do not build a page. Tell the user to send it from the web UI."
+    )
+    return prompt.replace("{{design_catalogue}}", text)
+
+
+_URL_RE = re.compile(r"https?://[^\s<>`\"']+")
+
+
+def _first_url(text: str) -> str | None:
+    match = _URL_RE.search(text)
+    return match.group(0).rstrip(".,;:!?)]}") if match else None
+
+
+def _screenshot_limit(agent_cfg: dict) -> int:
+    """``tool_screenshots`` of a custom agent: screenshots per run, 0 for none."""
+    try:
+        return max(0, int(agent_cfg.get("tool_screenshots") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _screenshot_preload_url(
+    agent_cfg: dict, tool_list: list[str] | None, session_id: str, query: str, messages: list[dict]
+) -> str | None:
+    """The page to render before the first model call: the URL a new chat starts from."""
+    if not _screenshot_limit(agent_cfg) or (tool_list is not None and "web_fetch_rendered" not in tool_list):
+        return None
+    url = _first_url(query)
+    # An image the user attached already shows what they mean.
+    if not url or messages[-1].get("images") or design_tools.has_design_page(session_id):
+        return None
+    return url
+
+
+def _fetch_screenshot(name: str) -> bytes | None:
+    """A screenshot saved on the web host, for an agent running on another one."""
+    response = _get_sync_http().get(f"/internal/screenshots/{name}")
+    return response.content if response.status_code == 200 else None
+
+
 async def _run_custom_agent(
     ws: WebSocket,
     query: str,
@@ -10685,7 +11165,7 @@ async def _run_custom_agent(
     max_iterations = configured_cap(agent_cfg, "custom_agent")
     iter_timeout: int = int(agent_cfg.get("iter_timeout", 600))
     description: str = agent_cfg.get("description", agent_id)
-    system_prompt: str = agent_cfg.get("prompt_text", "")
+    system_prompt = _fill_design_catalogue(agent_cfg.get("prompt_text", ""), overrides)
     # When True: messages are persisted with is_incognito=True so within-session
     # follow-ups work, but cross-session semantic memory and fact extraction are
     # skipped.  This prevents stale data (old file listings, transfer states)
@@ -10703,11 +11183,9 @@ async def _run_custom_agent(
     # ctx.messages[0] are built from this var, and ctx.messages is what the agent
     # actually runs on. Injecting only into the AgentLoop arg below was a no-op
     # (ctx.messages[0] gets overwritten with the raw system_prompt).
-    system_prompt = _inject_user_context(system_prompt, rt)
-    # After user context: that file lists other trees (~/www). The folder has to come last.
     session_workdir = _session_workdir_for(db, session_id, overrides)
     set_request_workdir(session_workdir)
-    system_prompt = _with_workdir(system_prompt, session_workdir)
+    system_prompt = _custom_agent_prompt(system_prompt, f"custom:{agent_id}", session_workdir, rt)
 
     # tool list: None → full registry; list → explicit allowlist
     tool_list: list[str] | None = None if tools_cfg == "all" else (tools_cfg or None)
@@ -10803,26 +11281,6 @@ async def _run_custom_agent(
             for tn in tool_list:
                 logger.info("Connector agent tool check: %s in registry = %s", tn, tn in rt.registry)
 
-        agent = AgentLoop(
-            agent_client,
-            rt.registry,
-            system_prompt=system_prompt,  # already has skills + user_context injected above
-            tools=tool_list,
-            max_iterations=max_iterations,
-            verbose=False,
-            cancel_event=cancel_event,
-            iter_timeout=iter_timeout,
-            # Per-agent `max_tool_output` in custom_agents*.yaml, else tool_output.custom_agent,
-            # else agent.max_tool_output. 0 means no cap.
-            max_tool_output=configured_tool_output(
-                agent_cfg, "custom_agent", rt.af_settings.agent.max_tool_output
-            ),
-            on_event=_agent_event,
-            stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
-            deep_think=bool(agent_client.profile.thinking_budget),
-            read_only=bool((overrides or {}).get("read_only")),
-        )
-
         actual_tool_count = len(tool_list) if tool_list else rt.tool_count
         config_msg = protocol.agent_config(
             profile=profile,
@@ -10859,6 +11317,34 @@ async def _run_custom_agent(
         # Ensure the system prompt is up-to-date in the messages list
         if ctx.messages and ctx.messages[0].get("role") == "system":
             ctx.messages[0] = {"role": "system", "content": system_prompt}
+
+        # A thread: it asks the web process over HTTP, which may be this one.
+        preload_url = await asyncio.to_thread(
+            _screenshot_preload_url, agent_cfg, tool_list, session_id, query, conversation_history
+        )
+
+        agent = AgentLoop(
+            agent_client,
+            rt.registry,
+            system_prompt=system_prompt,  # already has skills + user_context injected above
+            tools=tool_list,
+            max_iterations=max_iterations,
+            verbose=False,
+            cancel_event=cancel_event,
+            iter_timeout=iter_timeout,
+            # Per-agent `max_tool_output` in custom_agents*.yaml, else tool_output.custom_agent,
+            # else agent.max_tool_output. 0 means no cap.
+            max_tool_output=configured_tool_output(
+                agent_cfg, "custom_agent", rt.af_settings.agent.max_tool_output
+            ),
+            on_event=_agent_event,
+            stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
+            deep_think=bool(agent_client.profile.thinking_budget),
+            read_only=bool((overrides or {}).get("read_only")),
+            tool_screenshots=_screenshot_limit(agent_cfg),
+            screenshot_fetch=_fetch_screenshot,
+            preload_url=preload_url,
+        )
 
         agent_start = time.perf_counter()
         ctx = await _cancellable_wait(

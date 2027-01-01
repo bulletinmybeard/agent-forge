@@ -24,6 +24,7 @@ import logging
 import threading
 from typing import Any
 
+from agentforge.timeouts import timeout_seconds
 from agentforge.tools.routing import agent_dispatch_timeout, tool_dispatch_timeout
 from web.server.identity import current_user_id
 
@@ -222,7 +223,7 @@ def enqueue_agent_job(
         queue_name or QUEUE_NAME_SHARED,
     )
     # @film Simkl import + TMDB enrich can run 20–40 min on a large library.
-    timeout = 3600.0 if mode == "film" else _SAQ_AGENT_TIMEOUT
+    timeout = timeout_seconds("film_job_seconds", 3600) if mode == "film" else _SAQ_AGENT_TIMEOUT
     return _run_coro_sync(
         _saq_enqueue(
             "run_agent_job_saq",
@@ -288,6 +289,57 @@ async def _saq_tool_apply(
     # Queue.apply = enqueue + wait for result. Raises on timeout/abort.
     result = await queue.apply(job, timeout=timeout)
     return result if result is not None else ""
+
+
+async def asaq_codex_exec(request: dict, target_role: str, *, timeout: float | None = None) -> dict:
+    """Run a ``codex exec`` request on *target_role*'s tools worker and await the result."""
+    from saq.job import Job
+
+    from web.server.queue.queues import get_tool_queue_for_role
+
+    # Headroom over the CLI's own timeout so its error surfaces first.
+    job_timeout = timeout if timeout is not None else max(_SAQ_TOOL_TIMEOUT, float(request.get("timeout") or 0) + 30)
+    queue = get_tool_queue_for_role(target_role)
+    job = Job(function="codex_exec_saq", kwargs={"request": request}, timeout=job_timeout, retries=0)
+    result = await queue.apply(job, timeout=job_timeout)
+    if not isinstance(result, dict):
+        raise RuntimeError(f"codex worker returned {type(result).__name__}, expected dict")
+    if result.get("error"):
+        from agentforge.backends.codex import CodexError
+
+        raise CodexError(str(result["error"]))
+    return result
+
+
+def saq_codex_exec(request: dict, target_role: str, *, timeout: float | None = None) -> dict:
+    """Sync wrapper around :func:`asaq_codex_exec`."""
+    logger.info("[cross_dispatch] Dispatching codex_exec to %s worker", target_role)
+    return _run_coro_sync(asaq_codex_exec(request, target_role, timeout=timeout))
+
+
+async def asaq_gemini_exec(request: dict, target_role: str, *, timeout: float | None = None) -> dict:
+    """Run an ``agy`` request on *target_role*'s tools worker and await the result."""
+    from saq.job import Job
+
+    from web.server.queue.queues import get_tool_queue_for_role
+
+    job_timeout = timeout if timeout is not None else max(_SAQ_TOOL_TIMEOUT, float(request.get("timeout") or 0) + 30)
+    queue = get_tool_queue_for_role(target_role)
+    job = Job(function="gemini_exec_saq", kwargs={"request": request}, timeout=job_timeout, retries=0)
+    result = await queue.apply(job, timeout=job_timeout)
+    if not isinstance(result, dict):
+        raise RuntimeError(f"gemini worker returned {type(result).__name__}, expected dict")
+    if result.get("error"):
+        from agentforge.backends.gemini import GeminiError
+
+        raise GeminiError(str(result["error"]))
+    return result
+
+
+def saq_gemini_exec(request: dict, target_role: str, *, timeout: float | None = None) -> dict:
+    """Sync wrapper around :func:`asaq_gemini_exec`."""
+    logger.info("[cross_dispatch] Dispatching gemini_exec to %s worker", target_role)
+    return _run_coro_sync(asaq_gemini_exec(request, target_role, timeout=timeout))
 
 
 def saq_dispatch_tool(
