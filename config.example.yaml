@@ -435,6 +435,9 @@ review:
 # Service-level runtime guards.
 service:
   startup_timeout_seconds: 120  # WS wait for background runtime init before "reconnect"
+  # Max time for one whole run (all model + tool calls), must be > 0. Keep it below
+  # dispatch.agent_timeout_seconds in tool_routing.yaml (900), or the queue ends the run first.
+  run_timeout_seconds: 600
 
 # Chat persistence + uploads (SQLite + files on disk).
 web:
@@ -494,3 +497,16 @@ coding:
   named_ops_enabled: true
   transform_retry_max: 2
   transform_retry_profile: ""
+
+# Core waits in seconds: these affect the health of AgentForge as a whole. A missing or invalid value uses the default shown here.
+# A whole run is still capped by service.run_timeout_seconds.
+system_timeouts:
+  model_call_seconds: 600                # one model call in @logs and @agent runs
+  shell_min_seconds: 600                 # lower shell timeouts are raised to this
+  shell_long_running_seconds: 900        # installs and builds get at least this
+  scheduled_command_seconds: 600         # scheduled command run by the web process
+  scheduled_command_worker_seconds: 120  # scheduled command run by the queue worker
+  monitor_check_seconds: 120             # "check now" on a monitor, when run in the web process
+  film_job_seconds: 3600                 # @film queue job
+  confirm_wait_seconds: 290              # waiting for your yes/no
+  secret_wait_seconds: 300               # waiting for a sudo password

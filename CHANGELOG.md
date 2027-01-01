@@ -6,10 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.23.0] - 2026-xx-xx
+## [0.23.0] - 2027-01-01
 
 ### Added
 
+- **`@design`.** Builds one web page per chat from the web UI's Tinker components and changes it with each prompt. Versions are kept and can be restored from the chat or the web UI. Tools `design_get`, `design_save`, `design_edit`, `design_history`, `design_revert`, routes under `/api/design`, migration `012_designs`. To turn it on, copy the `design` entry from `custom_agents.example.yaml` to `custom_agents.yaml`. Needs a web UI that sends its component list
+- **`@design` free styling.** A page that declares `data-page-theme="dark"` or `"light"` may use any colour and restyle the components. Needs a web UI that follows the attribute
+- **`tool_screenshots`** (custom agents). The model sees the screenshots of the pages it fetches with `web_fetch_rendered`, and a new `@design` chat renders the URL in the prompt first. The `design` example sets `3`. Adds the `pillow` dependency
+- `@chat` can draw a picture (SVG) in its reply, for the web UI
+- `@design` pages can run their own JavaScript
+- `@design` can change Tinker Lab components or make new ones as drafts, shown live on the page. Tools `design_component_save`, `lab_list`, `lab_read`, `lab_import`, `lab_check`, `lab_apply`, migration `013_design_components`. `lab_apply` always waits for your answer, also in a chat set to accept everything. Before writing, Biome, `tsc` and the tests run in a temporary copy of the checkout, and only drafts that add no findings are written. Drafts carry their test file. The tests are model-written code and run with your permissions. Set `design.tinker_lab_path` (`framework-config.yaml`) where the checkout is, and add the tools to the `design` agent
 - **`tool_output:` block** (`framework-config.yaml`, overridden by `config.yaml`). Caps a tool result per run type: `default`, `agent`, `logs`, `sql`, `custom_agent`. `0` means no cap. Lookup order is `tool_output.<key>`, then `tool_output.default`, then the built-in value. A custom agent's own `max_tool_output` wins. Helpers live in `agentforge/tool_output.py`
 - **`limits:` block** (`framework-config.yaml`). The size and count caps that were hardcoded in tool and server code now read from it (`agentforge/limits.py`). `0` or a negative value means no limit. Covers history trimming (`history_turns`, `history_tokens`, `history_*_msg_chars`), file, data, test, CLI, HTTP, git, GitLab, Redis, web fetch, Gmail, Drive and mail bodies, put.io walks, review and builder inputs, scheduler and job output, caches and the result store, audit and classifier logs, Loki lines, memory and fact extraction, and the default context size. Every default equals the previous hardcoded value. Several values are read at import, so a change needs a server restart
 - `scripts/deploy-remote-local-build.sh`: same flow as `deploy-remote.sh`, but the images are built locally for the remote's platform, copied with `docker save | gzip | scp`, and loaded with `docker load`. The remote runs `up -d --no-build`
@@ -24,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **`@cloud`.** Listing a large put.io folder no longer stops after about 50 items with `[... truncated N characters ...]`. The root folder (169 items) now comes back complete at every effort level
+- A page written as text is no longer read as calls to tools named after its form fields
+- **Custom agents.** `max_tool_output` in `custom_agents.yaml` was dropped while loading, so the agent always got `tool_output.custom_agent`
+
 
 ## [0.22.0] - 2026-12-12
 

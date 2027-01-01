@@ -86,6 +86,8 @@ agent:
   search_escalation:
     enabled: true
     after_errors: 3
+  light_route_tool_nudge: 30        # 0 = no nudge
+  light_route_max_tool_calls: 50   # 0 = no hard stop
 
 # Tool defaults
 tools:
@@ -191,6 +193,23 @@ parallel:
   max_workers: 4
   planner_profile: "fast"
 
+# Background sub-agents. Each one runs in its own child chat session.
+sub_agents:
+  enabled: false
+  start: ask            # ask | auto
+  max_running: 3        # at once, across all chats. The rest wait. Restart the workers after a change
+  max_per_group: 6      # most sub-agents one prompt may start
+  timeout_seconds: 600  # per sub-agent, counted from its start
+
+# Live browser tests (`@browser`). Chrome runs on the machine of a local worker, not on the server.
+# The web app and the worker read this block, so it has to be on both.
+browser:
+  enabled: false
+  allowed_hosts: []        # hosts that need no question, such as "staging.example.com" or "*.example.com"
+  idle_close_seconds: 600  # an unused browser closes after this
+  max_run_seconds: 900     # per run, without the time you have control
+  show_window: false       # true opens a visible Chrome on that machine
+
 # Multi-phase investigative discovery
 discovery:
   max_rounds: 3
@@ -236,6 +255,21 @@ tool_output:
   logs: 12000                # @logs
   sql: 32000                 # @sql (sql_extract_schema returns 12-26K on large databases)
   custom_agent: 64000        # custom agents that omit max_tool_output
+
+# write_file / append_file skip the confirm prompt for files inside these
+# folders (on the machine that runs the file tools, i.e. the local worker).
+# The diff card still shows. Paths are resolved first, so `..` and symlinks
+# cannot escape a folder, and `/` is ignored. A missing key means /tmp only;
+# `[]` asks for every write.
+file_write:
+  auto_accept_paths:
+    - /tmp
+
+# Tinker Lab checkout for @design component drafts (lab_list, lab_read, lab_import, lab_check, lab_apply).
+# Set it on the worker that has the files.
+# design:
+#   tinker_lab_path: ~/tinker-lab
+#   node_bin: /opt/homebrew/bin   # folder of `node` for the checks, if it is not there or in /usr/local/bin
 
 # Other size and count limits. 0 means no limit. A missing key keeps the
 # built-in default shown here. Restart the server after a change.
@@ -348,3 +382,18 @@ coding:
 #       agent-heavy: ollama-mistral-large
 #       fast:        ollama-devstral-small
 #       light:       ollama-devstral-small
+
+# Mode classifier (_classify_mode in web/server/ws_endpoint.py). The web
+# runtime loads THIS file only, so these keys must live here: a `routing:`
+# block in config.yaml is ignored by the web process.
+routing:
+  classifier:
+    # "low" = LLM only when the heuristic says chat; "medium" = also borderline
+    # verdicts; "high" = LLM on every prompt except explicit @prefix / custom
+    # alias / pasted-text rewrites (heuristics stay as the fallback if the LLM fails).
+    escalation_threshold: high
+    # Off = the LLM judges from the prompt and history alone, without the
+    # heuristic verdict as a prior.
+    pass_hint: false
+    # Profile that runs the classification call (resolved through the active provider).
+    profile: agent-heavy
