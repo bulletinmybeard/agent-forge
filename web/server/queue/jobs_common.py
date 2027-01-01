@@ -23,8 +23,10 @@ from typing import Any
 
 import httpx
 
+from agentforge.tools.registry import AlwaysAsk
 from web.server.confirm import CONFIRM_TIMEOUT_SECONDS, ConfirmDecision
 from web.server.protocol import confirm_timeout
+from web.server.secret import SECRET_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +259,8 @@ class HttpConfirmationBroker:
         kind: str | None = None,
     ) -> ConfirmDecision:
         """Broadcast a confirm.request to the browser and poll for the answer."""
+        if isinstance(prompt, AlwaysAsk):
+            ignore_auto_accept, kind = True, prompt.kind
         request_id = f"cr_{_uuid.uuid4().hex[:8]}"
         msg: dict = {"type": "confirm.request", "request_id": request_id, "prompt": prompt}
         if kind:
@@ -423,7 +427,7 @@ class WorkerSecretProvider:
         # Poll for the response. 290s < the shell tool's own deadline so this
         # returns explicitly before the tool times out.
         poll_url = f"/internal/sessions/{self._session_id}/secret/{request_id}"
-        deadline = time.monotonic() + 290
+        deadline = time.monotonic() + SECRET_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
             time.sleep(0.5)
             try:

@@ -14,12 +14,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.tools._file_snapshots import load_snapshot
 
 logger = logging.getLogger(__name__)
 
 SCHEMA = 1
-MAX_FILE_BYTES = 2_000_000
+MAX_FILE_BYTES = _cfg_limit("builder_file_bytes", 2_000_000)
 _EMPTY_HASH = hashlib.sha256(b"").hexdigest()
 
 

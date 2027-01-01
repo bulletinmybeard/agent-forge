@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from chalkbox.logging.bridge import get_logger
 
+from .limits import limit
 from .tools import tool
 
 if TYPE_CHECKING:
@@ -158,8 +159,9 @@ def read_file(path: str) -> str:
 
         content = p.read_text(encoding="utf-8", errors="replace")
         # Truncate very large files to avoid filling the context window
-        if len(content) > 50_000:
-            return content[:50_000] + f"\n\n... (truncated, {len(content)} chars total)"
+        read_cap = limit("read_file_chars", 50_000)
+        if len(content) > read_cap:
+            return content[:read_cap] + f"\n\n... (truncated, {len(content)} chars total)"
         return content
     except Exception as exc:
         return f"Error reading file: {exc}"

@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.review.output import parse_review_output_path
 from agentforge.review.style import looks_like_project_path, parse_review_query
 
@@ -34,7 +35,7 @@ _DOC_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-_REVIEW_BODY_MAX = 80_000
+_REVIEW_BODY_MAX = _cfg_limit("review_body_chars", 80_000)
 
 
 @dataclass

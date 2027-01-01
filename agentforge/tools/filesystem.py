@@ -34,6 +34,9 @@ from typing import TYPE_CHECKING, Any
 
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.limits import limit as _cfg_limit
+
+from .protected_paths import write_denied
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -243,7 +246,7 @@ def prefix_line_numbers(text: str, start_line: int = 1) -> str:
 @tool
 def read_file(
     path: str,
-    max_chars: int = 50_000,
+    max_chars: int = _cfg_limit("read_file_chars", 50_000),
     offset: int = 0,
     limit: int = 0,
 ) -> str:
@@ -269,7 +272,7 @@ def read_file(
     # Coerce — models sometimes pass floats like 1.0 instead of 1
     offset = int(float(offset)) if offset else 0
     limit = int(float(limit)) if limit else 0
-    max_chars = int(float(max_chars)) if max_chars else 50_000
+    max_chars = int(float(max_chars)) if max_chars else _cfg_limit("read_file_chars", 50_000)
 
     try:
         p = Path(path).expanduser().resolve()
@@ -353,7 +356,7 @@ def _ensure_icloud_downloaded(path: Path) -> None:
         pass  # best-effort
 
 
-def _read_pdf(path: Path, max_chars: int = 50_000) -> str:
+def _read_pdf(path: Path, max_chars: int = _cfg_limit("read_file_chars", 50_000)) -> str:
     """Extract text from a PDF file using pdfplumber.
 
     Returns page-separated text with table detection.
@@ -720,6 +723,9 @@ def write_file(path: str, content: str, unique: bool | None = None) -> str:
         Suffixed siblings are intentional versioned outputs.
     """
     try:
+        denied = write_denied(path)
+        if denied:
+            return denied
         use_unique = _write_file_unique_default() if unique is None else _coerce_bool(unique, default=True)
         p = Path(path).expanduser().resolve()
         if use_unique:
@@ -746,6 +752,9 @@ def append_file(path: str, content: str) -> str:
     Output: Confirmation with the actual path and appended character count.
     """
     try:
+        denied = write_denied(path)
+        if denied:
+            return denied
         p = Path(path).expanduser().resolve()
         _run(["mkdir", "-p", str(p.parent)])
 
@@ -770,6 +779,9 @@ def create_directory(path: str) -> str:
         if the original path already contains files from a previous run).
     """
     try:
+        denied = write_denied(path)
+        if denied:
+            return denied
         p = Path(path).expanduser().resolve()
         p = _unique_dir(p)
         # Cache the mapping so subsequent write_file calls use the same dir
@@ -805,6 +817,10 @@ def copy_file(source: str, destination: str) -> str:
         if not src.exists():
             return f"Error: source not found — {source}"
 
+        denied = write_denied(destination)
+        if denied:
+            return denied
+
         # Ensure destination parent exists
         _run(["mkdir", "-p", str(dst.parent)])
 
@@ -838,6 +854,10 @@ def move_file(source: str, destination: str) -> str:
         if not src.exists():
             return f"Error: source not found — {source}"
 
+        denied = write_denied(source, destination, destructive=True)
+        if denied:
+            return denied
+
         _run(["mkdir", "-p", str(dst.parent)])
         output = _run(["mv", str(src), str(dst)])
         if "Error" in output:
@@ -862,6 +882,9 @@ def delete_file(path: str, recursive: bool = False) -> str:
         accidental deletion — never bypass it.
     """
     try:
+        denied = write_denied(path, destructive=True)
+        if denied:
+            return denied
         p = Path(path).expanduser().resolve()
 
         if not p.exists():
@@ -1092,7 +1115,9 @@ def dir_size(path: str) -> str:
 
 
 @tool
-def grep_text(path: str, pattern: str, recursive: bool = True, max_results: int = 50) -> str:
+def grep_text(
+    path: str, pattern: str, recursive: bool = True, max_results: int = _cfg_limit("grep_results", 50)
+) -> str:
     """Search for a text string inside local files (case-insensitive).
 
     When to use: Find where a specific string, function name, variable, or

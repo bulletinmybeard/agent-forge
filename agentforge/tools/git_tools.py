@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.limits import limit as _cfg_limit
+
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -303,7 +305,7 @@ def git_show(path: str, commit: str = "HEAD", name_only: bool = False) -> str:
         )
         # Full diff (truncated)
         diff = _run(["git", "show", "--no-stat", commit], cwd=str(repo))
-        max_chars = 6000
+        max_chars = _cfg_limit("git_diff_chars", 6000)
         if len(diff) > max_chars:
             diff = diff[:max_chars] + f"\n\n... (diff truncated, {len(diff)} chars total)"
         output = f"{header}\n\n{diff}"
@@ -354,7 +356,7 @@ def git_diff(path: str, staged: bool = False) -> str:
     full_diff = _run(["git", "diff", *flags], cwd=str(repo))
 
     # Truncate if too large
-    max_chars = 8000
+    max_chars = _cfg_limit("git_full_diff_chars", 8000)
     if len(full_diff) > max_chars:
         full_diff = full_diff[:max_chars] + f"\n\n... (truncated, {len(full_diff)} chars total)"
 

@@ -15,11 +15,13 @@ from urllib.request import Request, urlopen
 
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.limits import limit as _cfg_limit
+
 logger = get_logger(__name__)
 
 _GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1"
 _REQUEST_TIMEOUT = 20
-_DEFAULT_BODY_MAX_CHARS = 8_000
+_DEFAULT_BODY_MAX_CHARS = _cfg_limit("gmail_body_chars", 8_000)
 
 
 # ---------------------------------------------------------------------------

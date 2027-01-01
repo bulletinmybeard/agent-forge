@@ -26,10 +26,12 @@ import json
 import logging
 import os
 
+from agentforge.limits import limit as _cfg_limit
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TTL = 300  # 5 minutes
-_MAX_ENTRY_SIZE = 50_000  # skip caching results larger than 50KB
+_MAX_ENTRY_SIZE = _cfg_limit("tool_cache_entry_chars", 50_000)  # skip caching results larger than 50KB
 
 # Tools worth caching (subset of all tools)
 CACHEABLE_TOOLS = frozenset(

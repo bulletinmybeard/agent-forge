@@ -103,6 +103,41 @@ HLP
     shift
 done
 
+# ── Timing ────────────────────────────────────────────────────────────
+# step NAME ends the running step and starts the next. The table prints on exit, also after a failure.
+STEP_NAME=""
+STEP_START=0
+TIMINGS=""
+
+fmt_duration() { printf '%dm %02ds' $(($1 / 60)) $(($1 % 60)); }
+
+end_step() {
+    [ -n "${STEP_NAME}" ] || return 0
+    TIMINGS="${TIMINGS}$(printf '  %-16s %s' "${STEP_NAME}" "$(fmt_duration $((SECONDS - STEP_START)))")"$'\n'
+    STEP_NAME=""
+}
+
+step() {
+    end_step
+    STEP_NAME="$1"
+    STEP_START=${SECONDS}
+    echo "[time] $(date '+%H:%M:%S') $1"
+}
+
+print_timings() {
+    status=$?
+    failed_in="${STEP_NAME}"
+    end_step
+    echo ""
+    printf '%s' "${TIMINGS}"
+    if [ "${status}" -eq 0 ]; then
+        echo "  total            $(fmt_duration ${SECONDS})"
+    else
+        echo "  total            $(fmt_duration ${SECONDS})  (failed${failed_in:+ during ${failed_in}}, exit ${status})"
+    fi
+}
+trap print_timings EXIT
+
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
 # Resolve the preset/profiles into the compose env + active-service list.
@@ -242,6 +277,7 @@ setup_local_worker() {
     if [ "${NO_LOCAL_WORKER}" = true ]; then
         echo -e "\n${YELLOW}[skip] --no-local-worker — native local worker not touched.${NC}"
     elif command -v launchctl >/dev/null 2>&1; then
+        step "local worker"
         echo -e "\n${GREEN}Setting up the native local worker (role=local)...${NC}"
         "${SCRIPT_DIR}/setup-local-worker.sh" install \
             || echo -e "${YELLOW}[warn] local worker setup failed — run scripts/setup-local-worker.sh manually.${NC}"
@@ -256,8 +292,10 @@ setup_local_worker() {
 if [ -n "${RESTART_SERVICES}" ]; then
     echo -e "${BLUE}=== AgentForge — restart-only: ${RESTART_SERVICES} ===${NC}"
     check_ssh
+    step "compose sync"
     echo -e "\n${GREEN}Syncing compose files...${NC}"
     ${SCP_CMD} "${PROJECT_ROOT}/docker-compose.yml" "${PROJECT_ROOT}/docker-compose.remote.yml" "${SSH_HOST}:${REMOTE_DIR}/"
+    step "restart"
     echo -e "\n${GREEN}Recreating: ${RESTART_SERVICES}${NC}"
     ${SSH_CMD} "${SSH_HOST}" "cd ${REMOTE_DIR} && ${COMPOSE_ENV} docker compose ${COMPOSE_FILES} up -d --force-recreate --no-deps ${RESTART_SERVICES}"
     ${SSH_CMD} "${SSH_HOST}" "docker ps --format 'table {{.Names}}\t{{.Status}}' | grep -E 'agentforge|NAMES' || true"
@@ -276,6 +314,7 @@ if [ "${CONFIG_ONLY}" = true ]; then
     done
     ensure_user_context
     ensure_custom_agent_files
+    step "config sync"
     echo -e "\n${GREEN}Syncing config + compose...${NC}"
     ${SSH_CMD} "${SSH_HOST}" "mkdir -p ${REMOTE_DIR}/data"
     ${SCP_CMD} \
@@ -302,6 +341,7 @@ if [ "${CONFIG_ONLY}" = true ]; then
     echo -e "${GREEN}[OK] config synced${NC}"
     sync_secrets
     sync_catalogs
+    step "restart"
     echo -e "\n${GREEN}Recreating app services to pick up config...${NC}"
     ${SSH_CMD} "${SSH_HOST}" "cd ${REMOTE_DIR} && ${COMPOSE_ENV} docker compose ${COMPOSE_FILES} up -d --force-recreate --no-deps ${APP_SERVICES}"
     setup_local_worker
@@ -326,6 +366,7 @@ done
 ensure_user_context
 ensure_custom_agent_files
 
+step "source sync"
 echo -e "\n${GREEN}Syncing source to ${SSH_HOST}:${REMOTE_DIR}...${NC}"
 ${SSH_CMD} "${SSH_HOST}" "mkdir -p ${REMOTE_DIR}/data ${REMOTE_DIR}/secrets"
 rsync -az --delete -e "${RSYNC_RSH}" \
@@ -339,6 +380,7 @@ echo -e "${GREEN}[OK] source synced${NC}"
 sync_secrets
 sync_catalogs
 
+step "build and start"
 # Build (selective if --api-only/--web-only/--sidecar-only, else all) then bring up.
 # COMPOSE_PROFILES (in COMPOSE_ENV) decides which services start — including
 # whether the bundled Redis/Qdrant run or a host service is reused.
@@ -366,6 +408,7 @@ WORKER_CHECK=""
 for s in agentforge-worker-saq agentforge-worker-saq-tools agentforge-saq-web; do
     deploy_has_service "$s" && WORKER_CHECK="${WORKER_CHECK:+${WORKER_CHECK} }agentforge-${s}-1"
 done
+step "health check"
 echo -e "\n${GREEN}Waiting for containers...${NC}"
 # Never let the health probe abort the deploy (set -e) — report and continue.
 if ! ${SSH_CMD} "${SSH_HOST}" "

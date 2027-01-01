@@ -10,9 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import uuid4
 
+from agentforge.timeouts import timeout_seconds
 from agentforge.tools.sudo_cache import SudoCredentialCache
 
 from . import protocol
+
+SECRET_TIMEOUT_SECONDS = timeout_seconds("secret_wait_seconds", 300)
 
 
 @dataclass
@@ -39,7 +42,7 @@ class SecretBroker:
         if self._send:
             self._send(protocol.secret_request(request_id, label, prompt))
         try:
-            return await asyncio.wait_for(future, timeout=300)
+            return await asyncio.wait_for(future, timeout=SECRET_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             return None
         finally:
@@ -81,7 +84,7 @@ class BrokerSecretProvider:
         prompt = "Enter sudo password"
         fut = asyncio.run_coroutine_threadsafe(self._broker.request(label, prompt), self._loop)
         try:
-            secret = fut.result(timeout=300)
+            secret = fut.result(timeout=SECRET_TIMEOUT_SECONDS)
         except Exception:
             return None
         if not secret:

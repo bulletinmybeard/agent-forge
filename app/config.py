@@ -686,6 +686,13 @@ class Settings(BaseSettings):
         default=float(_yaml.get("service", {}).get("startup_timeout_seconds", 120.0)),
     )
 
+    # Ceiling on one whole run (all model + tool calls together). Queued runs are
+    # also capped by dispatch.agent_timeout_seconds in tool_routing.yaml.
+    run_timeout_seconds: float = Field(
+        default=float(_yaml.get("service", {}).get("run_timeout_seconds", 600.0)),
+        gt=0,
+    )
+
     # Path to the user context Markdown file, relative to agentforge/.
     # When empty or the file does not exist the feature is silently disabled.
     user_context_file: str = Field(default=_yaml.get("user_context", ""))

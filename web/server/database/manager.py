@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
+from agentforge.limits import limit as _cfg_limit
 from web.server.database.migrate import upgrade as alembic_upgrade
 from web.server.identity import (
     ADMIN_USER_ID,
@@ -51,6 +52,35 @@ from .models import (
     User,
     UserFact,
 )
+
+# Attachments of each session's prompt in flight. The WebSocket handler records them
+# per query and the session's next query row takes them, whether the mode writes it
+# in-process or a worker posts it to /internal/sessions/{id}/event (a context var
+# does not cross that hop).
+_pending_query_attachments: dict[str, list[dict]] = {}
+
+# Served URL and display fields only. Server paths stay out of the transcript.
+_QUERY_ATTACHMENT_KEYS = ("name", "url", "size", "content_type", "is_image")
+
+
+def query_attachment_metadata(attachments: list | None) -> list[dict]:
+    """Display fields of uploaded attachments, as the WebUI reload reads them."""
+    entries: list[dict] = []
+    for att in attachments or []:
+        if not isinstance(att, dict) or not att.get("name"):
+            continue
+        entries.append({k: att[k] for k in _QUERY_ATTACHMENT_KEYS if att.get(k) not in (None, "")})
+    return entries
+
+
+def set_query_attachments(session_id: str, attachments: list | None) -> None:
+    """Record the prompt's attachments for the session's next query row (none clears)."""
+    entries = query_attachment_metadata(attachments)
+    if entries:
+        _pending_query_attachments[session_id] = entries
+    else:
+        _pending_query_attachments.pop(session_id, None)
+
 
 logger = logging.getLogger(__name__)
 
@@ -320,6 +350,9 @@ class ChatDatabase:
             for chat in roots:
                 self._delete_session_tree(session, chat)
             for chat in session.query(ChatSession).filter(ChatSession.user_id == user_id).all():
+                self._delete_designs(session, chat.id)
+                self._delete_sub_agents(session, chat.id)
+                self._delete_browser_runs(session, chat.id)
                 session.delete(chat)
             session.query(ApiKey).filter(ApiKey.user_id == user_id).delete(synchronize_session=False)
             session.query(AuthSession).filter(AuthSession.user_id == user_id).delete(synchronize_session=False)
@@ -680,7 +713,33 @@ class ChatDatabase:
         )
         for child in children:
             self._delete_session_tree(session, child)
+        self._delete_designs(session, chat.id)
+        self._delete_sub_agents(session, chat.id)
+        self._delete_browser_runs(session, chat.id)
         session.delete(chat)
+
+    @staticmethod
+    def _delete_designs(session, session_id: str) -> None:
+        tables = inspect(session.get_bind()).get_table_names()
+        for table in ("design_versions", "designs"):
+            if table in tables:
+                session.execute(text(f"DELETE FROM {table} WHERE session_id = :sid"), {"sid": session_id})  # noqa: S608
+
+    @staticmethod
+    def _delete_sub_agents(session, session_id: str) -> None:
+        if "sub_agent_groups" not in inspect(session.get_bind()).get_table_names():
+            return
+        groups = "SELECT id FROM sub_agent_groups WHERE session_id = :sid"
+        session.execute(text(f"DELETE FROM sub_agent_runs WHERE group_id IN ({groups})"), {"sid": session_id})  # noqa: S608
+        session.execute(text("DELETE FROM sub_agent_groups WHERE session_id = :sid"), {"sid": session_id})
+
+    @staticmethod
+    def _delete_browser_runs(session, session_id: str) -> None:
+        if "browser_runs" not in inspect(session.get_bind()).get_table_names():
+            return
+        runs = "SELECT id FROM browser_runs WHERE session_id = :sid"
+        session.execute(text(f"DELETE FROM browser_steps WHERE run_id IN ({runs})"), {"sid": session_id})  # noqa: S608
+        session.execute(text("DELETE FROM browser_runs WHERE session_id = :sid"), {"sid": session_id})
 
     def delete_user_chat_data(self) -> dict[str, int]:
         """Delete chat sessions, facts, instructions, and canvas items.
@@ -727,6 +786,9 @@ class ChatDatabase:
             if actor:
                 leftovers = leftovers.filter(ChatSession.user_id == actor)
             for chat in leftovers.all():
+                self._delete_designs(session, chat.id)
+                self._delete_sub_agents(session, chat.id)
+                self._delete_browser_runs(session, chat.id)
                 session.delete(chat)
             session.commit()
         return {
@@ -763,6 +825,11 @@ class ChatDatabase:
                 content = result.text
             except Exception:
                 pass  # graceful fallback — never block persistence
+
+        if msg_type == "query":
+            attachments = _pending_query_attachments.pop(session_id, None)
+            if attachments and not (metadata or {}).get("attachments"):
+                metadata = {**(metadata or {}), "attachments": attachments}
 
         with self.SessionLocal() as session:
             if not self._visible(session, session_id):
@@ -1362,8 +1429,8 @@ class ChatDatabase:
                 return None
             run.status = status
             run.exit_code = exit_code
-            run.output = output[:50000] if output else None  # cap at 50k chars
-            run.error = error[:10000] if error else None
+            run.output = output[: _cfg_limit("db_run_output_chars", 50000)] if output else None
+            run.error = error[: _cfg_limit("db_run_error_chars", 10000)] if error else None
             run.duration_s = duration_s
             run.finished_at = datetime.now()
 
@@ -1657,7 +1724,7 @@ class ChatDatabase:
         with self.SessionLocal() as session:
             snap = MonitorSnapshot(
                 job_id=job_id,
-                content=content[:1_000_000],  # cap at 1MB
+                content=content[: _cfg_limit("db_content_chars", 1_000_000)],
                 content_hash=content_hash,
                 extraction_mode=extraction_mode,
                 css_selector_used=css_selector_used,
@@ -1744,11 +1811,11 @@ class ChatDatabase:
             check.status = status
             check.prev_hash = prev_hash
             check.current_hash = current_hash
-            check.diff_summary = diff_summary[:10_000] if diff_summary else None
+            check.diff_summary = diff_summary[: _cfg_limit("db_check_text_chars", 10_000)] if diff_summary else None
             check.diff_lines_added = diff_lines_added
             check.diff_lines_removed = diff_lines_removed
             check.structured_diff = structured_diff
-            check.error = error[:10_000] if error else None
+            check.error = error[: _cfg_limit("db_check_text_chars", 10_000)] if error else None
             check.duration_s = duration_s
             check.screenshot_path = screenshot_path
             check.finished_at = datetime.now()

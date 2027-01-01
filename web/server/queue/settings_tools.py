@@ -16,19 +16,49 @@ Run::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
+from agentforge.browser import browser_settings
 from agentforge.session_logging import (
     bind_session_from_job,
     clear_session_binding,
     configure_session_logging,
 )
+from agentforge.sub_agents import extra_agent_slots
+from agentforge.tools.routing import tools_worker_concurrency
 from agentforge.tools.system import publish_host_context
-from web.server.queue.jobs_saq import execute_tool_saq, run_agent_job_saq
+from web.server.queue.jobs_saq import codex_exec_saq, execute_tool_saq, gemini_exec_saq, run_agent_job_saq
 from web.server.queue.queues import get_tool_queue_for_role
+
+try:
+    from agentforge.browser.client import run_host
+except ImportError:  # images without Playwright
+    run_host = None
 
 logger = logging.getLogger(__name__)
 configure_session_logging()
+
+
+def start_browser_host(ctx: dict, role: str) -> None:
+    """Offer Chrome on this machine for ``@browser``. Runs next to the jobs and cannot stop them."""
+    settings = browser_settings()
+    if role != "local" or not settings.enabled or run_host is None:
+        return
+    ctx["browser_stop"] = asyncio.Event()
+    ctx["browser_host"] = asyncio.create_task(run_host(settings, ctx["browser_stop"]))
+
+
+async def stop_browser_host(ctx: dict) -> None:
+    task = ctx.pop("browser_host", None)
+    if task is None:
+        return
+    ctx.pop("browser_stop").set()
+    done, _ = await asyncio.wait([task], timeout=10)
+    if not done:
+        task.cancel()
+    elif task.exception():
+        logger.warning("Browser host ended with %s", type(task.exception()).__name__)
 
 
 def _build_settings() -> dict:
@@ -59,7 +89,10 @@ def _build_settings() -> dict:
         except Exception as exc:
             logger.warning("SearchRuntime preload failed (jobs will lazy-load): %s", exc)
 
+        start_browser_host(ctx, role)
+
     async def shutdown(ctx: dict) -> None:
+        await stop_browser_host(ctx)
         logger.info("Tools SAQ worker (role=%s) shutting down", role)
 
     async def before_process(ctx: dict) -> None:
@@ -78,8 +111,8 @@ def _build_settings() -> dict:
 
     return {
         "queue": queue,
-        "functions": [execute_tool_saq, run_agent_job_saq],
-        "concurrency": 4,
+        "functions": [execute_tool_saq, run_agent_job_saq, codex_exec_saq, gemini_exec_saq],
+        "concurrency": tools_worker_concurrency() + extra_agent_slots(),
         "startup": startup,
         "shutdown": shutdown,
         "before_process": before_process,

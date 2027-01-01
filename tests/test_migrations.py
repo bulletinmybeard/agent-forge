@@ -16,7 +16,7 @@ from web.server.database.migrate import (
 )
 from web.server.database.models import Base
 
-CHAT_HEAD = "011_session_effort"
+CHAT_HEAD = "015_browser_runs"
 PROMPT_LAB_HEAD = "001_pl_baseline"
 
 
@@ -147,6 +147,7 @@ def test_history_includes_chat_revisions():
     assert "009_user_instructions" in revs
     assert "010_session_workdir" in revs
     assert "011_session_effort" in revs
+    assert "012_designs" in revs
 
 
 def test_upgrade_from_008_adds_user_instructions(tmp_path: Path):

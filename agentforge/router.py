@@ -193,6 +193,8 @@ def _silence_thinking(client: object) -> None:
     provider = (getattr(profile, "provider", None) or "ollama").lower()
     if provider == "ollama":
         extra["think"] = False
+    elif provider == "codex":
+        extra["reasoning_effort"] = "low"
     elif provider == "openrouter":
         extra["reasoning"] = {"enabled": False}
     else:

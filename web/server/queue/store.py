@@ -138,6 +138,14 @@ class JobStore:
             ).fetchone()
         return self._row_to_job(row) if row else None
 
+    def get_latest_job(self, session_id: str) -> AgentJob | None:
+        """The newest job of a session, finished or not."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_jobs WHERE session_id = ? ORDER BY created_at DESC LIMIT 1", (session_id,)
+            ).fetchone()
+        return self._row_to_job(row) if row else None
+
     def cancel_active_jobs(self, session_id: str) -> list[str]:
         """Cancel all pending/running jobs for a session (e.g., user hit Stop).
 

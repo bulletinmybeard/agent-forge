@@ -28,6 +28,7 @@ from agentforge.session_logging import (
     clear_session_binding,
     configure_session_logging,
 )
+from agentforge.sub_agents import extra_agent_slots
 from agentforge.tools.system import publish_host_context
 from web.server.queue.jobs_saq import (
     execute_tool_saq,
@@ -102,7 +103,7 @@ settings = {
     "cron_jobs": [
         CronJob(prune_memory_saq, cron="0 4 * * *", unique=True),
     ],
-    "concurrency": 4,
+    "concurrency": 4 + extra_agent_slots(),
     "startup": startup,
     "shutdown": shutdown,
     "before_process": before_process,

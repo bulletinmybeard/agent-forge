@@ -23,7 +23,7 @@ Substitute your own:
 
 ## Topology
 
-Six service definitions in `docker-compose.yml`, plus the public overlay in `docker-compose.remote.yml`:
+Eight service definitions in `docker-compose.yml`, plus the public overlay in `docker-compose.remote.yml`:
 
 | Service                       | Build                | Port          | Exposure                             |
 | ----------------------------- | -------------------- | ------------- | ------------------------------------ |
@@ -134,7 +134,7 @@ scripts/setup-local-worker.sh uninstall  # unload + remove plist
 ```
 
 Logs land in `~/Library/Logs/com.agentforge.worker-local-tools/`.
-launchd is macOS-only. On Linux run the same `saq` command under systemd with the equivalent env vars.
+On Linux the same script installs a systemd user service, `agentforge-worker-local-tools`. Its log is in `journalctl --user -u agentforge-worker-local-tools`. It runs while you are logged in, or always after `loginctl enable-linger`.
 
 IDE clients can call allowlisted tools on this worker without an LLM loop via `POST /api/tools/run` (see [api.md — Direct tool run](api.md#direct-tool-run)). Quality tools (`linter_run`, `test_runner`) route to role `local` by default, so the native worker must be up when dispatch mode is `split`.
 

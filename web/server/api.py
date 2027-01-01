@@ -11,6 +11,7 @@ py-mini-ai-framework's AIProfile objects.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re as _re
 import subprocess
@@ -23,7 +24,7 @@ from typing import List
 
 import ollama
 import yaml
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
@@ -38,6 +39,7 @@ from web.server.identity import current_user_id, reset_current_user, set_current
 
 from . import state
 from .audit_log import get_audit_log
+from .browser import service as browser_tests
 from .database import ChatDatabase
 from .debug_sessions import build_debug_bundle
 from .mode_routing import STICKY_MODES, strip_mode_prefix
@@ -50,6 +52,9 @@ from .result_store import get_result_store
 from .scheduler_service import get_scheduler_service
 from .session_event_buffer import get_session_event_buffer
 from .session_source import resolve_session_source
+from .sub_agents import events as sub_agent_events
+from .sub_agents import service as sub_agents
+from .sub_agents.database import SUB_AGENTS_FINISHED
 from .summarise import (
     RECAP_MESSAGE_TYPE,
     flatten_messages_for_summary,
@@ -75,6 +80,7 @@ from .ws_endpoint import (
     _strip_custom_prefix,
     get_runtime,
     is_canvas_enabled,
+    store_session_note,
 )
 
 logger = logging.getLogger(__name__)
@@ -301,9 +307,9 @@ class CommandNoteCreate(BaseModel):
 
 
 @router.get("/effort-levels")
-async def list_effort_levels():
-    """Ordered effort names and the tier map each one resolves to."""
-    return get_fw_config().effort_levels()
+async def list_effort_levels(provider: str = "ollama"):
+    """Ordered effort names and the tier map each one resolves to (per provider)."""
+    return get_fw_config().effort_levels(provider)
 
 
 @router.post("/sessions", status_code=201)
@@ -669,9 +675,14 @@ async def update_session(session_id: str, body: SessionUpdate):
 
 
 @router.delete("/sessions/{session_id}")
-async def delete_session(session_id: str):
+async def delete_session(session_id: str, background: BackgroundTasks):
     """Delete a session and all its messages."""
     db = get_db()
+    if db.get_session(session_id):
+        await sub_agents.stop_session(session_id)
+        background.add_task(sub_agents.pump)
+        if browsers := browser_tests.running():
+            await browsers.delete_chat(session_id)
     deleted = db.delete_session(session_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -745,6 +756,11 @@ class _EventBody(BaseModel):
     job_id: str | None = None
 
 
+class _NoteBody(BaseModel):
+    text: str
+    remember: bool = True
+
+
 class _StatusBody(BaseModel):
     status: str  # "running" | "done" | "error" | "cancelled"
     error: str | None = None
@@ -775,6 +791,11 @@ async def get_session_history(session_id: str):
                         "content": msg.content,
                     }
                 )
+            elif msg.type == "sub_agents.result" and msg.content:
+                history += [
+                    {"role": "user", "content": SUB_AGENTS_FINISHED},
+                    {"role": "assistant", "content": msg.content},
+                ]
         return {"history": history}
     except Exception as exc:
         logger.warning("Failed to load history for session %s: %s", session_id, exc)
@@ -855,7 +876,7 @@ async def broadcast_worker_event(session_id: str, body: dict = Body(...)):
             await ws.send_json(body)
         except Exception:
             state.active_ws.pop(session_id, None)
-    elif body.get("type") == "confirm.request":
+    elif body.get("type") == "confirm.request" and not sub_agents.is_sub_agent(session_id):
         logger.warning(
             "[confirm] no live WebSocket for session %s — confirm.request dropped",
             session_id,
@@ -869,7 +890,29 @@ async def broadcast_worker_event(session_id: str, body: dict = Body(...)):
         except Exception:
             pass
 
+    await sub_agent_events.forward(session_id, body)
     return {"ok": True}
+
+
+@internal.post("/sessions/{session_id}/note", status_code=200, dependencies=_INTERNAL_SESSION)
+async def save_session_note(session_id: str, body: _NoteBody):
+    """Save an agent-written note: a canvas ``note`` item and, optionally, a session instruction."""
+    ws = state.active_ws.get(session_id)
+
+    async def _send(msg: dict) -> None:
+        if ws is None:
+            return
+        try:
+            await ws.send_json(msg)
+        except Exception:
+            state.active_ws.pop(session_id, None)
+
+    try:
+        return await store_session_note(session_id, body.text, remember=body.remember, send=_send)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="not found") from exc
 
 
 @internal.post("/sessions/{session_id}/event", status_code=200, dependencies=_INTERNAL_SESSION)
@@ -888,6 +931,10 @@ async def push_worker_event(session_id: str, body: _EventBody):
     # Ensure the session row exists. Stamp source and parent from the active
     # job's overrides when present so external clients are not mis-tagged.
     if not db.get_session(session_id):
+        latest = job_store.get_latest_job(session_id)
+        if latest and (latest.overrides or {}).get("_sub_agent"):
+            # Its chat exists before its job does, so it was deleted while the worker was still running.
+            return {"ok": True, "dropped": True}
         from .session_source import resolve_parent_id
 
         job = job_store.get_active_job(session_id)
@@ -921,6 +968,7 @@ async def push_worker_event(session_id: str, body: _EventBody):
             # Client disconnected — that's fine, message is already persisted
             state.active_ws.pop(session_id, None)
 
+    await sub_agent_events.forward(session_id, body.msg)
     return {"ok": True}
 
 
@@ -1004,6 +1052,11 @@ async def update_job_status(job_id: str, body: _StatusBody):
         raise HTTPException(status_code=400, detail=f"Unknown status: {body.status}")
 
     job_store.update_status(job_id, status, error=body.error)
+    job = job_store.get_job(job_id)
+    if job and status != JobStatus.RUNNING:
+        await sub_agents.sync_child(job.session_id, job)
+        if browsers := browser_tests.running():
+            await browsers.turn_ended(job.session_id, job_id, stopped=status == JobStatus.CANCELLED)
     return {"ok": True}
 
 
@@ -1633,6 +1686,20 @@ class PromptLabResponse(BaseModel):
     refined_prompt: str | None = None
 
 
+def _decode_prompt_lab_images(images: list[str]) -> list[bytes]:
+    """Providers open an image string that names a file, so a caller's string must never reach them."""
+    decoded = []
+    for number, image in enumerate(images, 1):
+        try:
+            data = base64.b64decode(image, validate=True)
+        except ValueError:
+            data = b""
+        if not data:
+            raise HTTPException(status_code=400, detail=f"image {number} is not valid base64")
+        decoded.append(data)
+    return decoded
+
+
 @router.post("/prompt-lab/run", response_model=PromptLabResponse)
 async def run_prompt_lab(req: PromptLabRequest) -> PromptLabResponse:
     """Run the same prompt across multiple AI profiles in parallel.
@@ -1647,6 +1714,7 @@ async def run_prompt_lab(req: PromptLabRequest) -> PromptLabResponse:
         raise HTTPException(status_code=400, detail="prompt is required")
     if not req.profiles:
         raise HTTPException(status_code=400, detail="at least one profile is required")
+    images = _decode_prompt_lab_images(req.images or [])
 
     # Refine the opening prompt once (when enabled). The same refined text feeds
     # every profile. No-op + returns the original when refinement is off.
@@ -1657,11 +1725,8 @@ async def run_prompt_lab(req: PromptLabRequest) -> PromptLabResponse:
     if req.system and req.system.strip():
         messages.append({"role": "system", "content": req.system.strip()})
     user_msg: dict = {"role": "user", "content": effective_prompt}
-    # Attach images on the user message if provided. Framework backends
-    # accept either raw bytes or base64 strings — we always pass base64
-    # since the wire format from clients is JSON.
-    if req.images:
-        user_msg["images"] = req.images
+    if images:
+        user_msg["images"] = images
     messages.append(user_msg)
 
     async def _run_one(name: str) -> PromptLabResult:
@@ -3370,6 +3435,12 @@ async def dry_run(body: DryRunRequest):
         "total_elapsed_ms": total_elapsed,
         "steps": steps,
     }
+
+
+# Workers on another host read screenshots here: the public route sits behind the API key.
+@internal.get("/screenshots/{filename}")
+async def serve_screenshot_to_worker(filename: str):
+    return await serve_screenshot(filename)
 
 
 # ---------------------------------------------------------------------------

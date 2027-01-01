@@ -31,6 +31,7 @@ from web.server.identity import (
 from .api import get_db, get_upload_base
 from .api_user_data import clear_session_attachments
 from .conversation_memory import get_conversation_memory
+from .queue.store import job_store
 from .user_context import read_admin_context
 from .ws_endpoint import get_runtime
 
@@ -394,6 +395,8 @@ def delete_user(user_id: str):
         session_ids = get_db().delete_user(user_id)
     except ValueError as exc:
         raise _user_error(exc) from exc
+    for session_id in session_ids:
+        job_store.cancel_active_jobs(session_id)
     _drop_deleted_user_runtime(user_id)
     clear_session_attachments(get_upload_base(), only_session_ids=set(session_ids))
     memory = get_conversation_memory()

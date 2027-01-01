@@ -7,6 +7,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agentforge.limits import limit as _cfg_limit
+
 
 @dataclass
 class ReviewGather:
@@ -71,7 +73,7 @@ def gather_review_context(
     target: str,
     *,
     instruction: str = "Review all current and unpushed changes",
-    max_bytes: int = 400_000,
+    max_bytes: int = _cfg_limit("review_diff_bytes", 400_000),
 ) -> ReviewGather:
     cwd = target if target and os.path.isdir(target) else None
     branch = _git("git branch --show-current", cwd)

@@ -1,5 +1,7 @@
 """@agent calls every registered tool. The other profiles keep their lists."""
 
+from typing import Any, cast
+
 from web.server.ws_endpoint import SearchRuntime
 
 
@@ -9,7 +11,7 @@ def test_agent_profile_is_the_live_registry():
             return ["ors_geocode", "shell"]
 
     rt = SearchRuntime.__new__(SearchRuntime)
-    rt.registry = Registry()
+    rt.registry = cast(Any, Registry())
     rt.agent_profiles = {
         "agent": ["shell"],
         "pipeline": ["read_file"],

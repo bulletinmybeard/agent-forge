@@ -1,6 +1,6 @@
 # Security
 
-AgentForge runs a tool-calling agent that can execute shell, SSH, Docker, and SQL. Treat the `agentforge-web` surface as privileged. This page lists the security controls and a checklist for exposing the stack beyond your own machine.
+AgentForge runs a tool-calling agent that can execute shell, SSH, Docker, and SQL. Treat the `agentforge-web` surface as privileged. This page lists the security controls and ends with a [checklist](#before-you-expose-it) for exposing the stack beyond your own machine.
 
 > Experimental project: see the README note! The controls below exist, but review them against your
 > own threat model before any internet-facing deploy.
@@ -9,11 +9,26 @@ AgentForge runs a tool-calling agent that can execute shell, SSH, Docker, and SQ
 
 API-key auth is **off by default** (open). Enable it before exposing AgentForge on any untrusted network.
 
-- Script keys live in `security.api_keys` in `config.yaml`. `AGENTFORGE_API_KEYS` replaces that list only when it contains a key; a blank value does not. The WebUI login (`AGENTFORGE_ADMIN_USERNAME` / `AGENTFORGE_ADMIN_PASSWORD`) is separate and also turns the wall on. When either is set, every HTTP and WebSocket request needs a key or a login cookie except `GET /health`, `GET /api/health`, the internal worker callbacks, and the two OAuth redirect targets (`/api/connectors/auth/callback`, `/api/film/simkl/callback`) — an external provider redirects the user's browser there and cannot attach a key. Both still require a `state` that matches a login this host started.
+- Script keys live in `security.api_keys` in `config.yaml`. `AGENTFORGE_API_KEYS` replaces that list only when it contains a key; a blank value does not. The WebUI login (`AGENTFORGE_ADMIN_USERNAME` / `AGENTFORGE_ADMIN_PASSWORD`) is separate and also turns the wall on. When either is set, every HTTP and WebSocket request needs a key or a login cookie except `GET /health`, `GET /api/health`, `POST /api/auth/login`, the API reference pages (`/docs`, `/redoc`, `/openapi.json`), the internal worker callbacks, and the two OAuth redirect targets (`/api/connectors/auth/callback`, `/api/film/simkl/callback`) — an external provider redirects the user's browser there and cannot attach a key. Both still require a `state` that matches a login this host started.
 - Clients send `Authorization: Bearer agf_...` or `X-API-Key: agf_...`. Browsers pass the key as a `Sec-WebSocket-Protocol` subprotocol or `?api_key=agf_...` (query param shows up in proxy logs / prefer the subprotocol).
 - `AGENTFORGE_REQUIRE_AUTH=1` makes the app refuse to boot without keys. Use it on public deploys so an unauthenticated surface can never start by accident.
 - The app already **fails closed** when the Docker socket is mounted and no keys are set (the container can control the host, so an open surface there is fatal).
 - `AGENTFORGE_ALLOW_INSECURE=1` is an escape hatch that boots open even when the above would abort. Use it only on a trusted network during a transition, and remove it once keys are in place.
+
+Generate a key (the `agf_` prefix is just a recognisable convention):
+
+```bash
+echo "agf_$(openssl rand -hex 32)"                                   # openssl
+python3 -c "import secrets; print('agf_' + secrets.token_hex(32))"   # Python fallback
+```
+
+Add it to `config.yaml` (or set `AGENTFORGE_API_KEYS`, comma-separated, which wins):
+
+```yaml
+security:
+  api_keys:
+    - "agf_<your_generated_key>"
+```
 
 Enforcement lives in `app/security.py` (`enforce_auth_policy`).
 
@@ -30,6 +45,19 @@ The sidecar (`agentforge-sidecar`, port `8300`) renders pages in a real browser,
 - It binds to `127.0.0.1:8300` on the host (not the LAN); containers reach it over the Docker network.
 - `SIDECAR_AUTH_TOKEN` (sent as `X-Sidecar-Token`) gates `/extract*` and the unsubscribe endpoint / `/health` stays open. Empty = auth disabled (only safe when the port is off the LAN).
 - It refuses private/loopback/link-local/reserved targets by default. Set `SIDECAR_ALLOW_PRIVATE_URLS=1` only if you deliberately need internal-URL extraction.
+
+## Live browser tests (`@browser`)
+
+Chrome runs on your own machine and can reach your network, so it is limited there:
+
+- `/internal/browser/host` accepts a worker only with `AGENTFORGE_INTERNAL_TOKEN`. Without a token set, it accepts none.
+- Every connection of the page goes through a proxy inside the worker. Private, loopback and link-local addresses stay closed until you allow that host for the run. This also covers redirects, scripts and names that resolve to a private address.
+- The first change on a host asks you, unless the host is in `browser.allowed_hosts`. "Yes" counts for that host and that browser only. For a private host it counts for one port: a yes for `localhost:3000` does not let `@browser` open or request `localhost:8200`. The page itself may still load things from other ports of that host.
+- `browser_secret` sends the password from you to the page. It is not in the answer to the model, the steps or the logs. Stored pictures cover password fields and known passwords. The live view does not: whoever may open the chat sees what the page shows.
+- During a takeover your input goes straight to the page and is not stored. The step lists the visited pages without their query. Private addresses stay closed for you too.
+- Each browser has an empty profile that is deleted when it closes. Your own Chrome profile is never used.
+- Do not run the web app with `--log-level debug` on a machine others can read. The WebSocket library then writes every message to the log, including passwords.
+- The connection is `ws://` when `AGENTFORGE_WEB_URL` is `http://`. Passwords and pictures then cross your network unencrypted.
 
 ## Privilege escalation (sudo)
 
@@ -120,5 +148,16 @@ Command policy runs **first** in the tool registry (`agentforge/tools/registry.p
 - **Config viewer**: `/api/configs*` redacts secret values (inline scalars, connection URLs, secret blocks) before returning them.
 - **OAuth**: redirect URIs are built from a canonical origin (`AGENTFORGE_PUBLIC_URL` / `PUBLIC_DOMAIN`) rather than spoofable request headers — see [connectors.md](connectors.md).
 
-Deployment instructions live in `deploy.example.env`.
+## Before you expose it
+
+- Set at least one API key or the WebUI admin password, and `AGENTFORGE_REQUIRE_AUTH=1`.
+- Remove `AGENTFORGE_ALLOW_INSECURE`.
+- Set `AGENTFORGE_INTERNAL_TOKEN` and `SIDECAR_AUTH_TOKEN`, with the same values for the web app and the workers.
+- Keep `/internal/*` out of the public routes of your proxy.
+- Keep `agentforge-api` (`:8100`) on the LAN, or set keys before you route it.
+- Terminate TLS at the proxy. Without it, keys, passwords and chats cross the network unencrypted.
+- Set `AGENTFORGE_PUBLIC_URL` if you link accounts through OAuth.
+- Review the [command permissions](#command-permissions-shell--ssh) for `shell` and `ssh`.
+
+Every deploy setting is described in `deploy.example.env`.
 Deployment topology is in [local-domains.md](local-domains.md).

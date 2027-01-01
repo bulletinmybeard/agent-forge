@@ -30,6 +30,7 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from agentforge.limits import limit as _cfg_limit
 from app.config import settings as _af_settings
 from app.services.qdrant_owner import backfill_missing_owner
 from web.server.identity import ADMIN_USER_ID, current_user_id
@@ -171,7 +172,7 @@ class ConversationMemory:
 
         try:
             # Build the text to embed — query is weighted higher by appearing first
-            combined = f"Q: {query[:800]}\nA: {response[:1200]}"
+            combined = f"Q: {query[: _cfg_limit('memory_embed_query_chars', 800)]}\nA: {response[: _cfg_limit('memory_embed_response_chars', 1200)]}"
             if len(combined) > _MAX_EMBED_CHARS:
                 combined = combined[:_MAX_EMBED_CHARS]
 
@@ -184,7 +185,7 @@ class ConversationMemory:
                 "session_id": session_id,
                 "user_id": current_user_id() or ADMIN_USER_ID,
                 "query": query[:500],
-                "response": response[:1500],
+                "response": response[: _cfg_limit("memory_store_response_chars", 1500)],
                 "mode": mode,
                 "model": model,
                 "timestamp": datetime.now(timezone.utc).isoformat(),

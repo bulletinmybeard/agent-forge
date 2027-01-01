@@ -24,7 +24,7 @@ _LOW = {
     "worker-light": "ollama-glm-5-3-flash",
     "worker": "ollama-glm-5-3-flash",
     "worker-heavy": "ollama-glm-5-3-flash",
-    "reasoner": "ollama-deepseek-v4-1-flash",
+    "reasoner": "ollama-deepseek-v4-1-flash-1214",
     "reasoner-heavy": "ollama-glm-5-3-flash",
 }
 _HIGH = {

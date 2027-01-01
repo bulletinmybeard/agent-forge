@@ -79,6 +79,9 @@ In split mode the agent prompt describes the worker that runs `shell`, not the c
 | `docker_df`              | Docker disk usage                  |
 | `docker_compose_status`  | Compose project status             |
 | `docker_cleanup_preview` | Preview what a prune would reclaim |
+| `docker_start` / `docker_stop` / `docker_restart` | Start, stop or restart one container (confirms) |
+| `docker_compose_up` / `docker_compose_down` | Start or stop a Compose project (confirms) |
+| `docker_network_create` / `docker_network_rm` | Create or remove a network (confirms) |
 
 ## Git
 
@@ -124,6 +127,8 @@ Hosts must be on `tools.ssh.allowed_hosts`. Remote **command strings** use the s
 | `web_screengrab`     | Screenshot a rendered page                       |
 | `web_fetch_scrapling`| GET a page directly and return markdown          |
 
+**Providers.** Ollama, Brave and Tavily, each with its own block under `tools.web_search` (`enabled`, `api_key`, `max_results`). A rate-limited search provider is put on a cooldown in Redis, and the next one in `provider_fallbacks` takes over.
+
 `web_fetch(url, query="")`. `query` asks the provider for the sections that match that text. Tavily returns those chunks joined with `[...]`. Omit `query` for the whole page. A failed fetch is not tried on another provider, and the same URL is not fetched again until the failure cache expires. HTML is converted to article markdown (nav, footer, and scripts dropped). A length cap cuts on a heading or a blank line. `tools.web_search.<provider>.fetch_max_chars` is that cap when the provider served the page.
 
 `web_fetch_rendered` asks the sidecar for the article or main element (`layout=true`) and uses the same markdown cleanup. Website monitor extracts still hash the collapsed body.
@@ -146,6 +151,54 @@ Geocoding, driving/walking directions, and POIs for the `@trip` agent. Always re
 | `trip_get`      | Load a published trip JSON                               |
 | `wiki_place_image` | Wikimedia thumbnail for a place name (never invent URLs) |
 
+## Design
+
+Read and change the page of the current `@design` chat. The tools route to the `remote` role and call the web service, which checks the page and stores the version. A save names the version it is based on and is refused when the page has changed since.
+
+| Tool             | Description                                |
+| ---------------- | ------------------------------------------ |
+| `design_get`     | Read the current page or an older version  |
+| `design_save`    | Save a whole page as a new version         |
+| `design_edit`    | Replace exact passages, all or none        |
+| `design_history` | List the versions and what changed in each |
+| `design_revert`  | Copy an older version to a new one         |
+| `design_component_save` | Save a draft of a component         |
+
+Component drafts can come from a Tinker Lab checkout and go back into it. Set `design.tinker_lab_path` in `framework-config.yaml` on the worker that has the files.
+
+| Tool         | Description                                                                        |
+| ------------ | ---------------------------------------------------------------------------------- |
+| `lab_list`   | List the component files                                                           |
+| `lab_read`   | Read a component without making a draft                                            |
+| `lab_import` | Copy a component and its styles into a draft                                       |
+| `lab_check`  | Format, lint and typecheck drafts in a copy of the checkout                        |
+| `lab_apply`  | Check, test and write drafts into the checkout (always asks, also after "yes to all") |
+
+## Browser
+
+Test a website in a temporary Chrome, for `@browser` chats in the web UI. Chrome runs on the machine of a local worker. The tools call the web service, which passes each step on to that machine.
+
+| Tool              | Description                                                            |
+| ----------------- | ---------------------------------------------------------------------- |
+| `browser_start`   | Open Chrome at a URL and begin a run                                   |
+| `browser_read`    | Read the page as an outline with a number for each element, or the network and console log |
+| `browser_act`     | Click, fill, select, tick, press, scroll, upload a file or go to another page |
+| `browser_secret`  | Ask you for a password and type it. The model never sees it            |
+| `browser_check`   | Check the address, a text, an element, a status or the console         |
+| `browser_request` | Send a GET request with the cookies of the page                        |
+| `browser_finish`  | End the run. The verdict comes from the checks, not from the model     |
+
+The model points at an element by its number. A number that is not on the page is refused. A check that most likely aims at the wrong element is sent back once and not counted.
+
+To set it up:
+
+1. Set the same `AGENTFORGE_INTERNAL_TOKEN` for the web app and the worker. Without it the web app accepts no browser.
+2. Copy the `browser` block from `framework-config.example.yaml` to `framework-config.yaml` on the server and on the worker's machine, with `enabled: true`.
+3. Copy the `browser` entry from `custom_agents.example.yaml` to `custom_agents.yaml`.
+4. Install Google Chrome on the worker's machine, then run `scripts/setup-local-worker.sh install` there and restart the web app.
+
+`AGENTFORGE_BROWSER_CHANNEL` picks another installed browser, such as `chromium` or `msedge`. What the browser may open is described in [SECURITY.md](SECURITY.md#live-browser-tests-browser).
+
 ## CLI helpers
 
 | Tool                 | Description                               |
@@ -165,7 +218,7 @@ Geocoding, driving/walking directions, and POIs for the `@trip` agent. Always re
 
 | Tool           | Description                                         |
 | -------------- | --------------------------------------------------- |
-| `code_edit`    | LLM-assisted file edit with verification (confirms) |
+| `code_edit`    | File edit with verification (confirms). `old_text` and `new_text` replace exact text without a model, `instruction` has a model write the whole file again |
 | `revert_file`  | Restore a file from its snapshot (confirms)         |
 | `revert_lines` | Revert a line range from a snapshot (confirms)      |
 
@@ -232,6 +285,7 @@ Manage macOS/iCloud Reminders from agent modes. Available in `@agent`, `@pipelin
 | -------------------- |-------------------------------------------------------------------------|
 | `reminders_status`   | Check Reminders authorization                                           |
 | `reminders_lists`    | List all lists, or open reminders in one list                           |
+| `reminders_find`     | Search reminders by title                                               |
 | `reminders_show`     | Filtered view: `today`, `tomorrow`, `overdue`, `open`, `all`, or a date |
 | `reminders_add`      | Create a reminder (title, list, due date, notes, priority, repeat)      |
 | `reminders_edit`     | Update title, list, due date, notes, priority, completion               |
@@ -278,6 +332,28 @@ Structured movie, TV, and person lookups from [The Movie Database](https://www.t
 | `decide` | Score a state against named questions, returns odds    |
 
 `decide` calls Ollama's `POST /v1/systemone` — a decision pass, not a chat completion. It returns probabilities for `choice`, `noul` (yes/no), and `score` questions (1-64 of them), with up to 4 images (4 MiB each, 8 MiB total). `clef:cloud` needs an Ollama server at **0.40.6** or later; an older one returns `404 page not found`.
+
+## Session notes
+
+| Tool           | Description                                                                       |
+| -------------- | --------------------------------------------------------------------------------- |
+| `session_note` | Save a note to the Session Canvas and as an instruction for the session (confirms) |
+
+For "make a note" and "remember this" requests. A note has at most 500 characters and belongs to that chat only. With `remember: false` it goes on the canvas without becoming an instruction. To save one yourself without a model call, use `@memo` (see [modes.md](modes.md#built-in-modes)).
+
+## Sub-agents
+
+| Tool           | Description                                                              |
+| -------------- | ------------------------------------------------------------------------ |
+| `spawn_agents` | Hand independent parts of a prompt to sub-agents that run in the background |
+
+Each sub-agent runs in its own child chat session, so the main chat stays free. One combined reply posts by itself once the last one ends.
+
+- Off by default. Turn it on with `sub_agents.enabled` in `framework-config.yaml`.
+- Offered to `@agent` and `@search` runs in the web UI only. Sub-agents run in the same mode, so those of `@search` only get its web tools. Not offered to other modes, other clients, incognito chats, or a sub-agent itself. While it is offered, the `parallel` planner stays out.
+- 2 to `sub_agents.max_per_group` tasks per call, and one group at a time per chat.
+- With `sub_agents.start: ask`, the chat asks before anything starts. "This session" does not answer that question.
+- Confirmations and password prompts of a sub-agent show up in the main chat.
 
 ## Film library (`@film`)
 
@@ -355,8 +431,9 @@ Full request/response shapes: [api.md — Direct tool run](api.md#direct-tool-ru
 
 ## Plugins and availability
 
+- **Tool lists.** A mode or custom agent can only call the tools on its list. Others are refused before they run.
 - **Locality.** Most tools run on the host (locality `local`). The web tools (`web_search`, `web_fetch`, `web_fetch_rendered`, `web_screengrab`) run `remote`, in the scraper sidecar. Routing is set in `tool_routing.yaml`.
-- **Confirmation.** Destructive tools pause for approval: `delete_file`, `code_edit`, `revert_file`, `revert_lines`, SQL writes, and the Put.io/Premiumize delete + cancel tools. The chat UI shows a dialog with a "yes to all" option for the rest of a run.
+- **Confirmation.** Destructive tools pause for approval: `delete_file`, `code_edit`, `revert_file`, `revert_lines`, the `docker_*` tools that change something, SQL writes, and the Put.io/Premiumize delete + cancel tools. The chat UI shows a dialog with a "yes to all" option for the rest of a run. `write_file` and `append_file` do not ask inside the folders of `file_write.auto_accept_paths` (default `/tmp`).
 - **Credentials.** Some tools only register (or only work) once their secret is set: TMDB (`TMDB_API_KEY`), Put.io (`PUTIO_TOKEN`), Premiumize (`PREMIUMIZE_API_KEY`), and the SQL tools (`sql_databases` in `config.yaml`). The infra tools (`qdrant_admin`, `redis_inspect`) talk to the stack's own Qdrant/Redis, no extra secret.
 - **External binaries.** Some tools shell out and only work if the binary is present: `ffmpeg` (video), ImageMagick (images, icons), `yt-dlp`, `jq`/`yq`, `ncdu`, `tree`, `gh`, `k6`, `ripgrep`, `remindctl` (Apple Reminders, macOS), `terminal-notifier` (desktop notifications, macOS). Missing binaries fail that one tool, not the run.
 - **Adding tools.** Third-party packages register their own via a `register(registry)` entry point under the `agentforge.tools` group, or the `AGENTFORGE_TOOL_PLUGINS` env var. See [plugin-authoring.md](plugin-authoring.md).

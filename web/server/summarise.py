@@ -12,17 +12,19 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
+from agentforge.limits import limit as _cfg_limit
+
 if TYPE_CHECKING:
     from .database.models import ChatMessage
 
 # Per-message ceiling so one huge result can't crowd out the rest of the prompt.
-_MAX_RESULT_CHARS = 2000
+_MAX_RESULT_CHARS = _cfg_limit("summary_result_chars", 2000)
 
 DEFAULT_MAX_ENTRIES = 60
 
 # Message types that carry conversational signal. Everything else (config,
 # routing, cancelled, summary, recap) is chrome and gets skipped.
-SUMMARISABLE_TYPES = ("query", "result", "tool_calls")
+SUMMARISABLE_TYPES = ("query", "result", "sub_agents.result", "tool_calls")
 
 RECAP_MESSAGE_TYPE = "recap"
 
@@ -57,7 +59,7 @@ def flatten_messages_for_summary(
         content = _msg_str(msg.content)
         if msg_type == "query" and content:
             lines.append(f"User: {content}")
-        elif msg_type == "result" and content:
+        elif msg_type in ("result", "sub_agents.result") and content:
             text = content[:_MAX_RESULT_CHARS] + "..." if len(content) > _MAX_RESULT_CHARS else content
             lines.append(f"Assistant: {text}")
         elif msg_type == "tool_calls":

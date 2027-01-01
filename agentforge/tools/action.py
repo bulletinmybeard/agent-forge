@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 from chalkbox.logging.bridge import get_logger
 
 from agentforge.config import get_config
+from agentforge.limits import limit as _cfg_limit
 
 from .registry import tool
 
@@ -31,7 +32,7 @@ logger = get_logger(__name__)
 _SLOT_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _DEFAULT_TIMEOUT = 30
-_MAX_OUTPUT = 100_000
+_MAX_OUTPUT = _cfg_limit("action_output_chars", 100_000)
 
 _DEFAULT_ALLOW: list[dict[str, Any]] = [
     {

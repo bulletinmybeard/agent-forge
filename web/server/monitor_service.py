@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from agentforge.timeouts import timeout_seconds
+
 if TYPE_CHECKING:
     from .database import ChatDatabase
 
@@ -377,7 +379,7 @@ class MonitorService:
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(self._execute_check, job_id)
-                return future.result(timeout=120)
+                return future.result(timeout=timeout_seconds("monitor_check_seconds", 120))
         except Exception as exc:
             logger.exception("check_now failed for %s: %s", job_id, exc)
             return {"status": "error", "error": str(exc)}

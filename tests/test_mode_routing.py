@@ -1,6 +1,7 @@
 from typing import cast
 
 from web.server.mode_routing import (
+    classifier_last_mode,
     instruction_for_routing,
     is_supplied_text_transform,
     markdown_path_links,
@@ -161,3 +162,14 @@ def test_markdown_links_expand_a_grouped_docs_bullet():
 
 def test_markdown_links_ignores_other_rewrites():
     assert markdown_path_links("Translate the paragraph below\n\nHello there.") is None
+
+
+def test_sticky_chat_routes_from_chat_and_pops_the_flag():
+    overrides = {"sticky_chat": True, "incognito": False}
+    assert classifier_last_mode("agent", overrides) == "chat"
+    assert overrides == {"incognito": False}
+
+
+def test_without_sticky_chat_the_last_mode_stays():
+    assert classifier_last_mode("web_search", {"sticky_chat": False}) == "web_search"
+    assert classifier_last_mode("agent", None) == "agent"

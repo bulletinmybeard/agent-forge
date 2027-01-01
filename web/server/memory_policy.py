@@ -63,6 +63,9 @@ MODE_TIERS: dict[str, MemoryTier] = {
 # write anything cross-session until the tier is deliberately set.
 _DEFAULT_TIER = MemoryTier.SESSION
 
+# These get neither facts about the user nor the user's own instructions.
+NO_PERSONAL_DATA = frozenset({"custom:browser"})
+
 # Warn once per unknown mode so we notice drift without spamming.
 _warned_modes: set[str] = set()
 
@@ -148,6 +151,6 @@ def should_inject_facts(mode: str, *, incognito: bool) -> bool:
     recall. NONE-tier volatile modes skip to avoid leaking preferences
     into audit-sensitive outputs.
     """
-    if incognito:
+    if incognito or mode in NO_PERSONAL_DATA:
         return False
     return get_tier(mode) != MemoryTier.NONE

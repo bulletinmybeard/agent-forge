@@ -30,6 +30,10 @@
 #                   iterations.custom_agent in framework-config.yaml.
 #                   0 means no cap.
 #
+# max_tool_output:  Cap (chars) on one tool result for this agent. Omit it to use
+#                   tool_output.custom_agent in framework-config.yaml.
+#                   0 means no cap (e.g., an agent that lists 150+ items).
+#
 # iter_timeout:     Per-iteration model call timeout in seconds (default: 300).
 #                   Increase for agents that read many large files or work with
 #                   very long contexts.  120 is the AgentLoop hard-coded default
@@ -43,6 +47,13 @@
 #                   and similarity search are skipped.  This prevents stale data
 #                   (old file listings, transfer states) from leaking into future
 #                   sessions.  Default: false.
+#
+# auto_route:       Opt-in. Only agents set to true are offered to the LLM mode
+#                   router, so a generic prompt can land there without an @alias.
+#                   Everything else is reached by its @alias, a hashtag route, or
+#                   a client pinned to it (afemail). Pinned agents are never offered,
+#                   even when set to true. Connector agents stay routable unless set
+#                   to false. Default: false.
 #
 # ─── Example ───────────────────────────────────────────────────────────────
 #
@@ -61,6 +72,7 @@ agents:
   # ── Docker & Container Ops ──────────────────────────────────────────────
   docker-ops:
     aliases: ["@docker"]
+    auto_route: true
     profile: agent
     tools:
       - shell                   # docker ps, exec, run, stop, etc.
@@ -84,6 +96,7 @@ agents:
   # ── Root Cause Investigation ───────────────────────────────────────────
   debug:
     aliases: ["@debug"]
+    auto_route: true
     profile: agent
     tools:
       - shell
@@ -150,6 +163,7 @@ agents:
   # ── Infrastructure Health Check ─────────────────────────────────────────
   infra-health:
      aliases: ["@health"]
+     auto_route: true
      profile: agent
      tools:
        - shell
@@ -275,6 +289,7 @@ agents:
   # Chat sessions use source=notes. Not @kb — that agent is for the KB SPA.
   notes:
     aliases: ["@notes"]
+    auto_route: false   # macOS Notes app only; the WebUI router must not pick it
     profile: cloud-heavy
     tools:
       - kb_search
@@ -313,6 +328,48 @@ agents:
     system_prompt: markdown/custom-agents/trip.md
     max_iterations: 0
     description: "Plan a trip with a timed itinerary and an interactive map"
+
+  # ── Web page design ─────────────────────────────────────────────────────
+  design:
+    aliases: ["@design"]
+    profile: coder-heavy
+    tools:
+      - design_get
+      - design_save
+      - design_edit
+      - design_component_save
+      - design_history
+      - design_revert
+      - web_fetch_rendered
+      - lab_list
+      - lab_read
+      - lab_import
+      - lab_check
+      - lab_apply
+    # Screenshots of fetched sites shown to the model per run. The profile must read images; 0 turns it off.
+    tool_screenshots: 3
+    system_prompt: markdown/custom-agents/design.md
+    max_iterations: 0
+    max_tool_output: 0          # design_get has to return the whole page
+    description: "Build a web page from the web UI's components, next to the chat"
+
+  # ── Live browser tests ──────────────────────────────────────────────────
+  # Needs browser.enabled in framework-config.yaml and a local worker on a machine with Chrome.
+  browser:
+    aliases: ["@browser"]
+    profile: agent
+    tools:
+      - browser_start
+      - browser_read
+      - browser_act
+      - browser_secret
+      - browser_check
+      - browser_request
+      - browser_finish
+    system_prompt: markdown/custom-agents/browser.md
+    max_iterations: 0
+    max_tool_output: 0          # outlines are capped by the browser itself
+    description: "Test a website in a temporary Chrome that you can watch and take over"
 
   # Add your own agents below (or in your gitignored custom_agents.yaml after
   # copying this file). Restart the web service to pick up changes.

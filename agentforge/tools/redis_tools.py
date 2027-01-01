@@ -26,6 +26,8 @@ import time
 from collections import Counter
 from typing import TYPE_CHECKING
 
+from agentforge.limits import limit as _cfg_limit
+
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -290,7 +292,7 @@ def _action_get(key: str) -> str:
         "Value",
     ]
 
-    max_display = 10_000
+    max_display = _cfg_limit("redis_value_chars", 10_000)
 
     try:
         if ktype == "string":

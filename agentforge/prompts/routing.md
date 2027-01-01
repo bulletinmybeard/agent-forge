@@ -19,6 +19,7 @@ Words in the message do not decide `needs_tools`. A ticket title, quoted text, o
   - Naming or drafting from text in the message: branch names, commit messages, PR titles, slugs, emails, summaries
   - "How do I X?", "What is X?", "Explain X", "Difference between X and Y", even when X is a command ("How do I delete a remote git branch?")
   - Writing code, regexes, or config snippets from a description
+  - A message that pastes a report, output, or list and asks to read it or says follow-up questions will come ("Please read my disk-usage report, I have follow-up questions"): reading what is in the message needs no tool, so it is chat. Nothing is run until a later message asks for a new check.
 
 `needs_tools=true`:
   - Doing something: run, create, delete, restart, deploy, install, check live status
@@ -38,6 +39,7 @@ Examples:
   - "Write me a Python function to sort a list"
   - "Reformat the paths below as Markdown links" followed by a pasted list of absolute paths
   - "Translate the paragraph below"
+  - "Please read my disk-usage report, I have follow-up questions about it" followed by the pasted report
   - "Suggest git branch names from this ticket title: 123456 Update the contact page link"
 Never use when: User explicitly uses @qdrant (use search), asks to execute commands (use agent), or asks about external current events (use web_search)
 A path inside text the user wants rewritten is still chat. Rewriting, reformatting, translating, or naming something from text already in the message does not need the filesystem. "Suggest a branch name", "draft a commit message", and "propose a title" are chat even when the text mentions git.
@@ -204,6 +206,7 @@ When prior conversation turns are provided:
 - A short follow-up like "do the same on server-2" inherits the prior mode
 - "What about X?" after a search stays in search; after an agent action stays in agent
 - A new, self-contained request is classified on its own. An earlier agent turn is not a reason to pick agent
+- A request that the earlier turns already answer is chat. If the user pasted a report, list, or log earlier and now asks to pick, filter, list, or explain something from it, answer from the conversation. Words like folder, delete, cache, disk, or a path in that request do not mean the filesystem needs to be touched again. Pick agent only when the user asks for a fresh check, scan, or change
 - When ambiguous between modes, prefer chat (the default and safest mode)
 
 ## Heuristic Hint

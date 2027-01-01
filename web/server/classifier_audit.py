@@ -63,11 +63,13 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
+from agentforge.limits import limit as _cfg_limit
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_REDIS_URL = "redis://localhost:6379"
-_DEFAULT_MAX_ENTRIES = 50000
-_TRIM_THRESHOLD = 50001
+_DEFAULT_MAX_ENTRIES = _cfg_limit("classifier_audit_entries", 50000)
+_TRIM_THRESHOLD = _DEFAULT_MAX_ENTRIES + 1
 
 STREAM_KEY = "audit:classifier_verdicts"
 

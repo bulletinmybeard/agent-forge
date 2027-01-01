@@ -6,9 +6,10 @@ from typing import Any
 
 import httpx
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.session_logging import SESSION_ID_RE
 
-LOG_LIMIT = 2000
+LOG_LIMIT = _cfg_limit("loki_log_lines", 2000)
 WINDOW_PAD_SECONDS = 300
 
 _PRIMARY = '{{host=~".+"}} | session_id="{sid}"'

@@ -10,7 +10,7 @@ Files uploaded with a prompt (via `/api/upload/{session_id}`) are injected as co
 
 | Prefix                | Mode       | What it does                                                                                             |
 | --------------------- | ---------- | -------------------------------------------------------------------------------------------------------- |
-| _(none)_              | chat       | General LLM knowledge. No vector search, no tools. For indexed data use `@qdrant`.                         |
+| `@chat`               | chat       | General LLM knowledge. No vector search, no tools. For indexed data use `@qdrant`.                         |
 | `@qdrant`             | search     | RAG over your indexed data in Qdrant. `#source` tags filter by source. Can appear anywhere.              |
 | `@docs`, `@find`      | search     | Aliases for `@qdrant` (same mode; kept for older prompts and docs).                                      |
 | `@search`             | web_search | Live web search (`web_search`, `web_fetch`, `web_fetch_rendered`).                                       |
@@ -26,7 +26,8 @@ Files uploaded with a prompt (via `/api/upload/{session_id}`) are injected as co
 | `@build`              | build      | Execute an approved plan with queued workers. `progress.md` resumes a later run. Undo/redo from the apply bundle. |
 | `@research`           | research   | Parallel web research: a planner fans out sub-investigations, then merges a sourced report.              |
 | `@coding`, `@code`    | coding     | Bulk code transforms with diff preview, confirm, snapshots, and undo.                                    |
-| `@film`, `@movie`     | film       | Movies and TV: TMDB lookup, local `film_db` library, recommend-similar.                                  |
+| `@film`, `@movie`, `@movies` | film       | Movies and TV: TMDB lookup, local `film_db` library, recommend-similar.                                  |
+| `@memo`               | _(none)_   | Save a note to this session: `@memo <note>` goes on the Session Canvas and is kept as a session instruction. Handled before routing, no model call. |
 | `@conn`, `@connector` | connector  | External account connectors: Google (Gmail, Drive, BigQuery, YouTube), GitLab, and GitHub. See [connectors.md](connectors.md). |
 
 A few that are worth more than one line:
@@ -42,6 +43,18 @@ A few that are worth more than one line:
 - **`@research`** caps each sub-investigation with `research.max_tool_output` (5000 when the key is absent; the example sets 12000; `0` falls back to 5000) and `research.max_tokens` (131072). The token cap is applied to a copy of the profile. Page fetches clip on a heading. The sub-agent passes `query` on `web_fetch` so the extract returns the relevant sections.
 
 Some modes depend on services that a [light deployment](architecture.md#deployment-presets-light-vs-full) may not run: `@qdrant` / `@docs` needs Qdrant (off when `AGENTFORGE_QDRANT=off`), and `@search` needs a configured web-search provider key. When the backing service is absent the mode is simply unavailable, not broken.
+
+## Playbooks (`@discover`)
+
+A playbook pairs read-only commands with a Jinja2 template for a known case, such as a full disk. `@discover` compares your prompt with the description and example phrasings of each one. When one is close enough, its commands run instead of probes the model makes up, and the template shapes the findings. Without a match, `@discover` works as usual.
+
+Playbooks are defined in `playbooks.yaml`, their templates live in `markdown/playbooks/`. Use read-only commands only: nothing tells the model to leave them out. After a change, rebuild the index:
+
+```bash
+python -m agentforge.playbooks.cli reindex      # rebuild the Qdrant index
+python -m agentforge.playbooks.cli list
+python -m agentforge.playbooks.cli match "why is my disk full"   # the best match for a prompt
+```
 
 ## Prompt refinement (optional)
 
@@ -64,6 +77,8 @@ Custom agents are focused presets defined in `custom_agents.yaml` (copy from `cu
 | `@api`      | api-test       | API endpoint testing, validation, and exploration                  |
 | `@notes`    | notes          | Personal memory assistant: `kb_search` + Apple Reminders + optional local read/web |
 | `@trip`, `@tripplanner` | trip | Timed itinerary + interactive OpenRouteService map (driving-car / walking) |
+| `@design`   | design         | One web page per chat, built from the web UI's Tinker components and shown next to the chat |
+| `@browser`  | browser        | Test a website in a temporary Chrome that you can watch and take over |
 
 Add private agents such as `@felix` in your gitignored `custom_agents.yaml` after copying `custom_agents.example.yaml`. See [plugin-authoring.md](plugin-authoring.md).
 
@@ -71,9 +86,15 @@ The `@notes` agent targets AgentForge Notes sessions (`source=notes`) and prefer
 
 **`@trip`** (alias `@tripplanner`) geocodes origin/destination/stops with OpenRouteService, builds a timed itinerary (`driving-car` or `foot-walking`), and publishes an interactive Leaflet map at `/trips/{uuid}`. Needs `ORS_API_KEY` (or `tools.ors.api_key`). The map re-routes on the server when you toggle a stop — the ORS key never reaches the browser. Place photos come from `wiki_place_image` (Wikipedia REST), not invented URLs. Tools: [tools.md — OpenRouteService](tools.md#openrouteservice-trips). HTTP: [api.md — Trips](api.md#trips).
 
+**`@design`** builds one page per chat and shows it in a panel next to the conversation. Every change is a new version. "Undo that" and "go back to version 3" work from the chat, and the panel can restore a version too. A page is private to the owner of the chat. The web UI sends the list of components it can render with every `@design` prompt, so the first one has to come from there. The server checks a page before saving it: known components and props, theme fonts only, at most 100 KB. A page may run its own inline JavaScript, without libraries or requests. Colours are theme variables, unless the page declares `data-page-theme="dark"` or `"light"`: then any colour is allowed, the panel shows that theme only and the components can be restyled to match. Ask for a look and you get a dark one unless you say light. The page runs in a sandboxed frame. A submitted form shows its values on the page and sends nothing. Tools: [tools.md — Design](tools.md#design). HTTP: [api.md — Designs](api.md#designs).
+
+With `tool_screenshots: 3` on a custom agent, the model sees full-page screenshots of up to 3 pages per run: every page it fetches with `web_fetch_rendered`, plus, while the chat has no design page yet, the first URL in the prompt, rendered before the model starts. Screenshots are scaled to 1280 px wide and cut at 4000 px. Attaching your own image skips the automatic render. A blocked or failed render shows a warning and the run continues with text. Set it only on an agent whose profile reads images; `0` or no key turns it off.
+
 The chat UI lists whatever agents are currently configured (it reads `GET /api/agents`), so your set may differ from the defaults above.
 
 A session created with `source=afemail` runs `@afemail` when the message has no mode prefix. An explicit `@search`, `@agent`, or another custom alias still wins. A leading `@` that matches nothing still returns the unknown-prefix error.
+
+**`@browser`** tests a website in a temporary Chrome on your own machine: forms, logins, GET requests, whole flows. The panel next to the chat shows the live page, every step and the verdict, and `/browser/{session_id}` shows the same in its own tab. "Take over" gives you mouse and keyboard, for example to sign in yourself. The agent waits until you hand back, for at most 5 minutes per step. Chrome starts with an empty profile and leaves nothing behind. Each machine has one browser: a new chat of yours takes it over once the last test is finished. It asks before it opens a private address or changes something on a host that is not in `browser.allowed_hosts`. It uploads a file when you write its full path in the prompt. It only signs in with credentials you gave it, and does not reset a password after a failed login. A finished run can be downloaded as a test for Python (pytest), JavaScript or TypeScript, and "Try it" runs the chosen steps again. Needs a local worker on a machine with Chrome. Setup and tools: [tools.md — Browser](tools.md#browser). HTTP: [api.md — Browser runs](api.md#browser-runs).
 
 ## Connectors (`@conn`)
 

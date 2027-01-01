@@ -15,6 +15,8 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from agentforge.limits import limit as _cfg_limit
+
 if TYPE_CHECKING:
     from web.server.database.manager import ChatDatabase
 
@@ -199,7 +201,7 @@ def _extract_facts_via_llm(query: str, response: str) -> list[dict]:
 
     prompt = _EXTRACT_PROMPT.format(
         query=query[:600],
-        response=response[:1200],
+        response=response[: _cfg_limit("fact_response_chars", 1200)],
     )
 
     client = AIClient(profile="cloud-light")

@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING, Any
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from agentforge.limits import limit as _cfg_limit
+from agentforge.timeouts import timeout_seconds
 from agentforge.tools.command_guard import get_guard
 
 if TYPE_CHECKING:
@@ -46,10 +48,10 @@ logger = logging.getLogger(__name__)
 
 # Maximum output stored per run (chars).  Prevents a single noisy job from
 # bloating the DB.
-_MAX_OUTPUT_CHARS = 50_000
+_MAX_OUTPUT_CHARS = _cfg_limit("scheduler_output_chars", 50_000)
 
-# Command execution timeout — matches the global 10-minute floor.
-_COMMAND_TIMEOUT = 600
+# Command run inside the web process. The worker path has its own limit.
+_COMMAND_TIMEOUT = timeout_seconds("scheduled_command_seconds", 600)
 
 
 class SchedulerService:

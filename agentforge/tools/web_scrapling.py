@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.limits import limit as _cfg_limit
+
 from .page_text import clip_page, truncation_line
 from .registry import tool
 from .web_render import _validate_url
@@ -35,8 +37,8 @@ except ImportError:  # scrapling[rag] not installed
 
 logger = get_logger(__name__)
 
-_DEFAULT_MAX_CHARS = 8000
-_MAX_CHARS_CAP = 64_000
+_DEFAULT_MAX_CHARS = _cfg_limit("web_fetch_chars", 8000)
+_MAX_CHARS_CAP = _cfg_limit("web_fetch_chars_max", 64_000)
 _FETCH_TIMEOUT = 20
 _FETCH_RETRIES = 2
 

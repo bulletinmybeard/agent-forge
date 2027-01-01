@@ -33,6 +33,8 @@ from urllib.request import Request, urlopen
 import yaml
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.limits import limit as _cfg_limit
+
 from .registry import tool
 
 if TYPE_CHECKING:
@@ -919,7 +921,7 @@ def gitlab_merge_request_changes(project: str, mr_iid: int) -> str:
         ]
 
         total_lines = 0
-        max_lines = 200  # cap total output
+        max_lines = _cfg_limit("gitlab_output_lines", 200)
 
         for c in changes:
             if total_lines > max_lines:

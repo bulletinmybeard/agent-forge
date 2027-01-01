@@ -19,7 +19,9 @@ from pydantic import BaseModel
 from web.server.identity import current_user_id
 
 from .api import _SAFE_SESSION_RE, get_db, get_upload_base
+from .browser import service as browser_tests
 from .conversation_memory import get_conversation_memory
+from .sub_agents import service as sub_agents
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +101,12 @@ def delete_user_data(body: UserDataDeleteRequest):
 
     actor = current_user_id()
     owned_ids = set(get_db().list_session_ids()) if actor else None
+    sub_agents.stop_user(actor)
+    browsers = browser_tests.running()
+    run_ids = browsers.db.run_ids(owned_ids) if browsers else []
     deleted = get_db().delete_user_chat_data()
+    if browsers:
+        browsers.forget_chats(run_ids, owned_ids)
     deleted["attachments"] = clear_session_attachments(get_upload_base(), only_session_ids=owned_ids)
     deleted["conversation_memory"] = _memory_status()
     payload = {"deleted": deleted, "kept": list(_KEPT)}

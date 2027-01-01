@@ -20,6 +20,7 @@ from string import Template
 import agentforge
 from agentforge.client import AIClient
 from agentforge.config import request_tinker
+from agentforge.limits import limit as _cfg_limit
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -476,7 +477,7 @@ def _trim_sql_text(text: str) -> str:
 
 
 # Maximum characters per individual chunk text block.
-MAX_TEXT_CHARS = 1500
+MAX_TEXT_CHARS = _cfg_limit("refiner_chunk_chars", 1500)
 
 
 def _build_result_section(result: dict, index: int) -> str:

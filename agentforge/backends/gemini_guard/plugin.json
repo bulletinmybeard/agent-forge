@@ -1,0 +1,6 @@
+{
+  "name": "agentforge-guard",
+  "version": "1.0.0",
+  "displayName": "AgentForge guard",
+  "description": "Denies agy's built-in tools for AgentForge-driven runs (only while AGENTFORGE_GEMINI_GUARD is set)."
+}
