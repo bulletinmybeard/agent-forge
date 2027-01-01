@@ -18,7 +18,6 @@ Architecture:
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import logging
 import subprocess
@@ -30,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.timeouts import timeout_seconds
 from agentforge.tools.command_guard import get_guard
 

@@ -3527,7 +3527,7 @@ _NOTE_ACTION_TAIL_RE = re.compile(
 )
 _NOTE_SPLIT_PROMPT = (
     "The user message asks to save a note or memo and usually also asks for something else. Split it into "
-    "two parts. Reply with ONLY compact JSON: {\"note\": \"...\", \"request\": \"...\"}.\n"
+    'two parts. Reply with ONLY compact JSON: {"note": "...", "request": "..."}.\n'
     "- note: only the fact, preference or rule to remember (for example what to ignore, avoid or use). "
     "Short, in the user's words, without 'make a note'.\n"
     "- request: every action the user wants done now: check, run, list, find, analyze, show, fix, explain. "
@@ -3536,11 +3536,11 @@ _NOTE_SPLIT_PROMPT = (
     "and request is the message unchanged.\n\n"
     "Examples:\n"
     "Message: Add a note to ignore `~/archive` directory and check `~/builds` further\n"
-    "{\"note\": \"Ignore the `~/archive` directory\", \"request\": \"Check `~/builds` further\"}\n"
+    '{"note": "Ignore the `~/archive` directory", "request": "Check `~/builds` further"}\n'
     "Message: Make a note that deploys go through the staging server\n"
-    "{\"note\": \"Deploys go through the staging server\", \"request\": \"\"}\n"
+    '{"note": "Deploys go through the staging server", "request": ""}\n'
     "Message: Remember I use poetry, then list the outdated packages\n"
-    "{\"note\": \"I use poetry\", \"request\": \"List the outdated packages\"}"
+    '{"note": "I use poetry", "request": "List the outdated packages"}'
 )
 
 
@@ -6625,7 +6625,6 @@ async def _run_chat(
             elapsed=total_elapsed,
         )
         await send_and_persist(result_msg, msg_type="result", content=answer)
-
 
         # --- Step 4: Send summary -----------------------------------------
         summary_msg = protocol.agent_summary(
@@ -11334,9 +11333,7 @@ async def _run_custom_agent(
             iter_timeout=iter_timeout,
             # Per-agent `max_tool_output` in custom_agents*.yaml, else tool_output.custom_agent,
             # else agent.max_tool_output. 0 means no cap.
-            max_tool_output=configured_tool_output(
-                agent_cfg, "custom_agent", rt.af_settings.agent.max_tool_output
-            ),
+            max_tool_output=configured_tool_output(agent_cfg, "custom_agent", rt.af_settings.agent.max_tool_output),
             on_event=_agent_event,
             stream_final=False,  # disabled: worker HTTP callbacks deliver chunks out-of-order
             deep_think=bool(agent_client.profile.thinking_budget),

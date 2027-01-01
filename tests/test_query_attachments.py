@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from web.server import api as api_module
 from web.server.api import internal as internal_router
-from web.server.api import set_database
 from web.server.database import ChatDatabase
 from web.server.database.manager import query_attachment_metadata, set_query_attachments
 
@@ -80,22 +79,18 @@ def test_worker_posted_query_row_carries_the_attachments(tmp_path, monkeypatch):
     # Worker modes (agent, ...) persist the query through /internal/sessions/{id}/event.
     monkeypatch.setattr(api_module, "auth_enabled", lambda: False)
     db = _db(tmp_path)
-    previous_db = api_module._db
     app = FastAPI()
     app.include_router(internal_router)
-    set_database(db)
-    try:
-        set_query_attachments("s1", UPLOADS)
-        response = TestClient(app).post(
-            "/internal/sessions/s1/event",
-            json={
-                "msg": {"type": "query", "text": "Compare these"},
-                "role": "user",
-                "msg_type": "query",
-                "content": "Compare these",
-            },
-        )
-        assert response.status_code == 200
-    finally:
-        set_database(previous_db)
+    monkeypatch.setattr(api_module, "_db", db)
+    set_query_attachments("s1", UPLOADS)
+    response = TestClient(app).post(
+        "/internal/sessions/s1/event",
+        json={
+            "msg": {"type": "query", "text": "Compare these"},
+            "role": "user",
+            "msg_type": "query",
+            "content": "Compare these",
+        },
+    )
+    assert response.status_code == 200
     assert [a["name"] for a in _metas(db, "query")[0]["attachments"]] == ["SCR-fake.png", "transactions.pdf"]

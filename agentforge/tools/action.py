@@ -7,7 +7,6 @@ git-status, git-log). Setting ``allow`` replaces that list.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import json
 import platform
@@ -21,6 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 from chalkbox.logging.bridge import get_logger
 
 from agentforge.config import get_config
+from agentforge.limits import limit as _cfg_limit
 
 from .registry import tool
 

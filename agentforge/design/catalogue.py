@@ -19,7 +19,7 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9]{0,63}")
 _PROP = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
 
 
-def _parse_props(raw: object, path: str, depth: int) -> dict[str, dict]:
+def _parse_props(raw: Any, path: str, depth: int) -> dict[str, dict]:
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: props must be an object")
     out = {}
@@ -34,7 +34,7 @@ def _parse_limits(raw: dict) -> dict[str, int]:
     return {key: raw[key] for key in ("min", "max") if type(raw.get(key)) is int}
 
 
-def _parse_spec(raw: object, path: str, depth: int) -> dict[str, Any]:
+def _parse_spec(raw: Any, path: str, depth: int) -> dict[str, Any]:
     if depth > MAX_DEPTH:
         raise ValueError(f"{path}: nested too deep")
     if not isinstance(raw, dict) or raw.get("type") not in PROP_TYPES:
@@ -62,7 +62,7 @@ def _parse_spec(raw: object, path: str, depth: int) -> dict[str, Any]:
     return spec
 
 
-def parse_catalogue(raw: object) -> dict[str, dict]:
+def parse_catalogue(raw: Any) -> dict[str, dict]:
     """Return a checked copy of a catalogue, or raise ``ValueError``."""
     if not isinstance(raw, dict) or not raw:
         raise ValueError("the catalogue must be a non-empty object")

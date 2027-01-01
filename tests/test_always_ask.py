@@ -21,7 +21,7 @@ def registry() -> ToolRegistry:
 def test_the_prompt_is_marked_and_a_no_stops_the_tool():
     seen = []
     reg = registry()
-    reg.set_confirm_handler(lambda prompt: seen.append(prompt) and False)
+    reg.set_confirm_handler(lambda prompt: bool(seen.append(prompt)))
     assert reg.execute("write_thing", {"name": "a"}) == "Operation cancelled by user."
     assert isinstance(seen[0], AlwaysAsk)
 

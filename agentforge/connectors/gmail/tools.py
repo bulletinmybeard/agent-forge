@@ -1,7 +1,6 @@
 """Gmail tool factory — creates tool callables bound to a specific connection."""
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import base64
 import json
@@ -15,6 +14,8 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from chalkbox.logging.bridge import get_logger
+
+from agentforge.limits import limit as _cfg_limit
 
 logger = get_logger(__name__)
 

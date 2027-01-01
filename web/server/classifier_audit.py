@@ -55,7 +55,6 @@ classifier path — the helper returns ``None`` and logs at DEBUG.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import asyncio
 import hashlib
@@ -63,6 +62,8 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any
+
+from agentforge.limits import limit as _cfg_limit
 
 logger = logging.getLogger(__name__)
 

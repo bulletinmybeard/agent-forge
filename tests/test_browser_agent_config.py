@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import yaml
@@ -34,14 +35,14 @@ def test_hidden_when_off(monkeypatch, enabled):
         "agentforge.config._config_with_example_fallback", lambda path: ROOT / "custom_agents.example.yaml"
     )
     monkeypatch.setattr(ws_endpoint, "browser_settings", lambda: BrowserSettings(enabled=enabled))
-    runtime = SimpleNamespace(custom_agents={}, _raw_config={})
+    runtime: Any = SimpleNamespace(custom_agents={}, _raw_config={})
     ws_endpoint.SearchRuntime._load_custom_agents(runtime)
     assert ("@browser" in runtime.custom_agents) is enabled
 
 
 def test_no_other_mode_has_the_tools():
     names = ["shell", "spawn_agents", *TOOLS]
-    runtime = SimpleNamespace(registry=SimpleNamespace(list_tools=lambda: names), agent_profiles={})
+    runtime: Any = SimpleNamespace(registry=SimpleNamespace(list_tools=lambda: names), agent_profiles={})
     assert ws_endpoint.SearchRuntime.tools_for_profile(runtime, "agent") == ["shell"]
     assert not set(TOOLS) & set(ws_endpoint._WEB_SEARCH_TOOLS)
 

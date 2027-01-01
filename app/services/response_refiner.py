@@ -10,7 +10,6 @@ tailored prompt. Falls back to a generic prompt for unknown types
 or mixed-source results.
 """
 
-from agentforge.limits import limit as _cfg_limit
 import logging
 import re
 from collections import Counter
@@ -21,6 +20,7 @@ from string import Template
 import agentforge
 from agentforge.client import AIClient
 from agentforge.config import request_tinker
+from agentforge.limits import limit as _cfg_limit
 from app.config import settings
 
 logger = logging.getLogger(__name__)

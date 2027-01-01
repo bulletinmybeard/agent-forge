@@ -19,13 +19,14 @@ Usage::
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import logging
 import os
 import time
 from collections import Counter
 from typing import TYPE_CHECKING
+
+from agentforge.limits import limit as _cfg_limit
 
 from .registry import tool
 

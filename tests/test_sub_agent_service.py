@@ -204,6 +204,7 @@ def test_all_stopped_one_by_one(world):
 def test_stop_during_start(world, monkeypatch):
     """Stop arrives while the job is being enqueued: the job must not survive it."""
     enqueue = service._enqueue
+    assert enqueue
 
     async def slow(*args, **kwargs):
         job_id = await enqueue(*args, **kwargs)

@@ -7,11 +7,12 @@ apart.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import json
 import re
 from typing import TYPE_CHECKING, Any
+
+from agentforge.limits import limit as _cfg_limit
 
 if TYPE_CHECKING:
     from .database.models import ChatMessage

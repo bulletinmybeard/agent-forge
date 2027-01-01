@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from agentforge.agent import AgentLoop
 from agentforge.browser import BROKEN_CONTROL
 from agentforge.tools.registry import ToolRegistry
@@ -19,12 +21,12 @@ def _run(calls, act="Done."):
         done.append("read")
         return "outline"
 
-    def browser_act(action: str, target: dict = "", value: str = "") -> str:  # type: ignore[assignment]
+    def browser_act(action: str, target: dict = "", value: str = "") -> str:  # ty: ignore[invalid-parameter-default]
         """Do a step."""
         done.append("act")
         return act
 
-    def browser_check(kind: str, target: dict = "", expected: str = "") -> str:  # type: ignore[assignment]
+    def browser_check(kind: str, target: dict = "", expected: str = "") -> str:  # ty: ignore[invalid-parameter-default]
         """Check something."""
         done.append("check")
         return "Check passed."
@@ -32,9 +34,8 @@ def _run(calls, act="Done."):
     registry = ToolRegistry()
     for made in (browser_read, browser_act, browser_check):
         registry.register(made, in_process=True)
-    loop = AgentLoop(
-        Scripted(calls), registry, tools=["browser_read", "browser_act", "browser_check"], max_iterations=0
-    )  # ty: ignore[invalid-argument-type]
+    client: Any = Scripted(calls)
+    loop = AgentLoop(client, registry, tools=["browser_read", "browser_act", "browser_check"], max_iterations=0)
     ctx = loop.run("test it")
     nudges = [m for m in ctx.messages if "repeating the same tool call" in str(m.get("content"))]
     return done, ctx, nudges

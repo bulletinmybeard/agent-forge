@@ -8,13 +8,13 @@ deprecation warning once per key.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 from typing import Any
 
 from chalkbox.logging.bridge import get_logger
 
 from agentforge.config import get_config
+from agentforge.limits import limit as _cfg_limit
 
 logger = get_logger(__name__)
 

@@ -23,7 +23,8 @@ def _png(width: int, height: int) -> bytes:
     return buffer.getvalue()
 
 
-def _size(b64: str) -> tuple[int, int]:
+def _size(b64: str | None) -> tuple[int, int]:
+    assert b64
     return Image.open(io.BytesIO(base64.b64decode(b64))).size
 
 

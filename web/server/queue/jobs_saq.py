@@ -15,7 +15,6 @@ Implementation notes:
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import asyncio
 import json
@@ -32,6 +31,7 @@ from agentforge.config import (
     set_request_workdir,
     unpack_effort_override,
 )
+from agentforge.limits import limit as _cfg_limit
 from agentforge.sub_agents import extra_agent_slots
 from agentforge.timeouts import timeout_seconds
 from app.models.knowledge import CreateEntryRequest
@@ -274,7 +274,7 @@ async def run_scheduled_command_saq(ctx: dict, job_id: str, run_id: str, command
         status = "success" if result.returncode == 0 else "error"
         output = (result.stdout or "") + (result.stderr or "")
         if len(output) > 10000:
-            output = output[:_cfg_limit("job_output_chars", 10000)] + "\n... (truncated)"
+            output = output[: _cfg_limit("job_output_chars", 10000)] + "\n... (truncated)"
 
         payload = {
             "status": status,

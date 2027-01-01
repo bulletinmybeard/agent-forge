@@ -1,7 +1,6 @@
 """Google Drive tool factory — creates tool callables bound to a specific connection."""
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import json
 from collections.abc import Callable
@@ -11,6 +10,7 @@ from urllib.request import Request, urlopen
 
 from chalkbox.logging.bridge import get_logger
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.secret_redactor import get_redactor
 
 logger = get_logger(__name__)

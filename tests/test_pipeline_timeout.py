@@ -70,6 +70,7 @@ def test_run_timeout_comes_from_yaml(monkeypatch, raw, expected):
     monkeypatch.setattr("agentforge.config.load_merged_yaml", lambda *_: raw)
     # The YAML is read at import, so load a second copy of the module.
     spec = importlib.util.spec_from_file_location("app_config_under_test", app_config.__file__)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)

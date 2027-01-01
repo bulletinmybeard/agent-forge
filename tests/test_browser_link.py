@@ -61,6 +61,8 @@ class Engine:
 
 
 class World:
+    server: uvicorn.Server
+
     def __init__(self, port):
         self.port, self.hub, self.engines = port, api.hub, {}
         self.lost, self.events, self.hellos, self.tasks = [], [], [], []

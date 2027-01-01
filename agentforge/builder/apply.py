@@ -5,7 +5,6 @@ the pre-build bytes; redo writes the post-build bytes. No LLM.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import gzip
 import hashlib
@@ -15,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.tools._file_snapshots import load_snapshot
 
 logger = logging.getLogger(__name__)

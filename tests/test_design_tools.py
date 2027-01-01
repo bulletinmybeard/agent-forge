@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -25,7 +26,7 @@ PAGE = {
 @pytest.fixture
 def http(monkeypatch):
     calls = []
-    answer = {"status": 200, "body": {"version": 4, "title": "Contact"}}
+    answer: dict[str, Any] = {"status": 200, "body": {"version": 4, "title": "Contact"}}
 
     def fake(method, session_id, path="", **kwargs):
         calls.append((method, session_id, path, kwargs))

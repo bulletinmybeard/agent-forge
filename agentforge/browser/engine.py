@@ -294,7 +294,7 @@ class BrowserEngine:
         login = {"server": server, "username": self._proxy.username, "password": self._proxy.password}
         browser = await self._launch(self._playwright, proxy=login)
         self._browser = browser
-        browser.on("disconnected", lambda: self._crashed(browser))
+        browser.on("disconnected", lambda _browser: self._crashed(browser))
 
     def _crashed(self, browser: Browser) -> None:
         if self._browser is browser:
@@ -330,7 +330,11 @@ class BrowserEngine:
         self._open_hosts.clear()
         self._seen.clear()
         self._clear_logs()
-        for closing in (browser and browser.close, playwright and playwright.stop, proxy and proxy.stop):
+        for closing in (
+            browser.close if browser else None,
+            playwright.stop if playwright else None,
+            proxy.stop if proxy else None,
+        ):
             if closing:
                 try:
                     await closing()
@@ -692,10 +696,11 @@ class BrowserEngine:
             return [frame.get_by_label(str(target["label"]), exact=exact) for exact in (True, False)]
         if "text" in target:
             return [frame.get_by_text(str(target["text"]), exact=exact) for exact in (True, False)]
-        role, name = str(target["role"]), target.get("name")
+        role: Any = str(target["role"])  # Playwright lists every role name as a type
+        name = target.get("name")
         if name is None:
-            return [frame.get_by_role(role)]  # type: ignore[arg-type]
-        return [frame.get_by_role(role, name=str(name), exact=exact) for exact in (True, False)]  # type: ignore[arg-type]
+            return [frame.get_by_role(role)]
+        return [frame.get_by_role(role, name=str(name), exact=exact) for exact in (True, False)]
 
     async def _matches(self, target: dict, files: bool = False) -> list[Locator]:
         """Visible elements, in the page or else in its frames."""
@@ -832,8 +837,9 @@ class BrowserEngine:
             self._refs.clear()
             if old:
                 await old.close()
-            size = {"width": self._size[0], "height": self._size[1]}
-            self._context = await self._browser.new_context(viewport=size, accept_downloads=False)  # type: ignore[arg-type]
+            self._context = await self._browser.new_context(
+                viewport={"width": self._size[0], "height": self._size[1]}, accept_downloads=False
+            )
             self._context.set_default_timeout(ACTION_SECONDS * 1000)
             self._context.on("page", self._watch)
             await self._context.new_page()

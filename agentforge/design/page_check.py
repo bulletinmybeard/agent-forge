@@ -269,7 +269,7 @@ def _problems(html: str, catalogue: dict[str, dict], drafts: set[str]) -> Iterat
         yield f'"/>" does not close <{tag}>. Write </{tag}>.'
 
     soup = BeautifulSoup(html, "html.parser")
-    declared = {str(element[THEME_ATTRIBUTE]) for element in soup.find_all(attrs={THEME_ATTRIBUTE: True})}
+    declared = {str(element[THEME_ATTRIBUTE]) for element in soup.select(f"[{THEME_ATTRIBUTE}]")}
     fixed = len(declared) == 1 and declared <= set(THEMES)
     if declared and not fixed:
         yield f'{THEME_ATTRIBUTE} must be "dark" or "light", the same everywhere.'

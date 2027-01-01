@@ -10,12 +10,13 @@ A missing install returns an error string instead of breaking registration.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import json
 from typing import TYPE_CHECKING, Any
 
 from chalkbox.logging.bridge import get_logger
+
+from agentforge.limits import limit as _cfg_limit
 
 from .page_text import clip_page, truncation_line
 from .registry import tool

@@ -14,7 +14,6 @@ Usage::
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import ipaddress
 import os
@@ -26,6 +25,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 from chalkbox.logging.bridge import get_logger
+
+from agentforge.limits import limit as _cfg_limit
 
 from .registry import tool
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -182,6 +183,7 @@ def test_open_group_does_not_wait_for_the_queue(world):
 
 def test_failed_enqueue_leaves_no_job_behind(world, monkeypatch):
     enqueue = service._enqueue
+    assert enqueue
 
     async def broken(*args, **kwargs):
         await enqueue(*args, **kwargs)
@@ -340,14 +342,15 @@ def run_search(world, monkeypatch, overrides, metadata=None):
     LoopSpy.metadata = metadata or {}
     registry = ToolRegistry()
     sub_agent_tools.register_sub_agent_tools(registry)
-    broker = SimpleNamespace(auto_accept=False)
+    broker: Any = SimpleNamespace(auto_accept=False)
+    runtime: Any = SimpleNamespace(registry=registry)
 
     async def run():
         await ws_endpoint._run_web_search(
             world.ws,
             "q",
             "s1",
-            SimpleNamespace(registry=registry),
+            runtime,
             world.chat,
             broker,
             asyncio.get_running_loop(),

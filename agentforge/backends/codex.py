@@ -36,14 +36,13 @@ from typing import TYPE_CHECKING, Any
 from chalkbox.logging.bridge import get_logger
 
 from ..config import get_request_effort
-from ._thinking import strip_inline_think
 from ..typing_utils import callable_name
+from ._thinking import strip_inline_think
 from .base import Backend
 from .ollama import OllamaBackend
 
 if TYPE_CHECKING:
     from ..client import ChatResponse
-    from ..config import AIProfile
 
 logger = get_logger(__name__)
 
@@ -179,9 +178,7 @@ class CodexBackend(Backend):
             if not _is_empty_reply(resp):
                 break
             logger.warning("codex: empty reply with tools, retry %d/%d", attempt + 1, _EMPTY_RETRIES)
-            result = (
-                await arun_codex_request(request) if role is None else await asaq_codex_exec(request, role)
-            )
+            result = await arun_codex_request(request) if role is None else await asaq_codex_exec(request, role)
             resp = self._wrap(result["stdout"], result["stderr"], result["returncode"])
         return resp
 

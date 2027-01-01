@@ -1,7 +1,6 @@
 """Promote apply-from-review follow-ups to @agent with the review + repo path."""
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import json
 import os
@@ -9,6 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentforge.limits import limit as _cfg_limit
 from agentforge.review.output import parse_review_output_path
 from agentforge.review.style import looks_like_project_path, parse_review_query
 

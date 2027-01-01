@@ -164,7 +164,7 @@ def browser_read(what: str = "page") -> str:
 
 
 @tool(locality="local", confirm_condition=lambda **args: _ask("act", _act_args(**args)))
-def browser_act(action: str, target: dict = "", value: str = "", expect: str = "") -> str:  # type: ignore[assignment]
+def browser_act(action: str, target: dict = "", value: str = "", expect: str = "") -> str:  # ty: ignore[invalid-parameter-default]
     """Do one step on the page: goto, click, fill, select, upload, check, press, scroll or back.
 
     action: goto, click, fill, select, upload, check, press, scroll or back.
@@ -191,7 +191,7 @@ def browser_secret(target: dict, label: str) -> str:
 
 
 @tool(locality="local")
-def browser_check(kind: str, target: dict = "", expected: str = "") -> str:  # type: ignore[assignment]
+def browser_check(kind: str, target: dict = "", expected: str = "") -> str:  # ty: ignore[invalid-parameter-default]
     """Check something on the page. The checks decide whether the run passed.
 
     Waits up to 10 seconds for it. A failed check stays failed, so do not repeat one.
@@ -215,7 +215,7 @@ def browser_check(kind: str, target: dict = "", expected: str = "") -> str:  # t
 
 
 @tool(locality="local", confirm_condition=lambda **args: _ask("request", _request_args(**args)))
-def browser_request(method: str, url: str, headers: dict = "", body: str = "", expect_status: int = 0) -> str:  # type: ignore[assignment]
+def browser_request(method: str, url: str, headers: dict = "", body: str = "", expect_status: int = 0) -> str:  # ty: ignore[invalid-parameter-default]
     """Send an API request with the cookies of the open page.
 
     method: GET, POST and so on.

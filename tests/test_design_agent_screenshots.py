@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -69,6 +70,6 @@ def test_loader_keeps_tool_screenshots(tmp_path, monkeypatch):
     path = tmp_path / "agents.yaml"
     path.write_text(yaml.safe_dump({"agents": {"design": {"aliases": ["@design"], "tool_screenshots": 3}}}))
     monkeypatch.setattr("agentforge.config._config_with_example_fallback", lambda _path: path)
-    runtime = SimpleNamespace(custom_agents={}, _raw_config={})
+    runtime: Any = SimpleNamespace(custom_agents={}, _raw_config={})
     ws_endpoint.SearchRuntime._load_custom_agents(runtime)
     assert runtime.custom_agents["@design"]["tool_screenshots"] == 3

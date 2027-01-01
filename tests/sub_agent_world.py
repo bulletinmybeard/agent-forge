@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 from agentforge.sub_agents import SubAgentSettings
@@ -47,7 +48,13 @@ def build(tmp_path, monkeypatch, **settings):
     chat.create_tables()
     jobs = JobStore(tmp_path / "jobs.db")
     buffer = FakeBuffer()
-    config = {"enabled": True, "start": "auto", "max_running": 3, "max_per_group": 6, "timeout_seconds": 600}
+    config: dict[str, Any] = {
+        "enabled": True,
+        "start": "auto",
+        "max_running": 3,
+        "max_per_group": 6,
+        "timeout_seconds": 600,
+    }
     config.update(settings)
     enqueued = []
     world = SimpleNamespace(chat=chat, jobs=jobs, buffer=buffer, enqueued=enqueued, fail=set(), ws=FakeWS())

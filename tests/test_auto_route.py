@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import agentforge.intent_classifier as ic
 import web.server.ws_endpoint as wsmod
@@ -20,7 +21,7 @@ def _run(monkeypatch, agents, connectors=None):
     monkeypatch.setattr(wsmod, "_classify_mode_heuristic", lambda *a, **k: ("chat", "low"))
     monkeypatch.setattr(wsmod, "_connector_aliases", lambda rt: connectors or {})
     monkeypatch.setattr(wsmod, "_strip_custom_prefix", lambda q, rt: (q, None))
-    rt = SimpleNamespace(custom_agents=agents)
+    rt: Any = SimpleNamespace(custom_agents=agents)
     asyncio.run(wsmod._classify_mode("Add a note to ignore ~/archive", rt))
     return seen["custom_agents"] or []
 

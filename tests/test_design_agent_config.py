@@ -6,6 +6,7 @@ import fnmatch
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import yaml
@@ -33,7 +34,15 @@ def test_agent_entry():
     assert agent["aliases"] == ["@design"]
     assert agent["profile"] == "coder-heavy"
     assert agent["max_tool_output"] == 0
-    assert agent["tools"] == [*TOOLS, "web_fetch_rendered", "lab_list", "lab_read", "lab_import", "lab_check", "lab_apply"]
+    assert agent["tools"] == [
+        *TOOLS,
+        "web_fetch_rendered",
+        "lab_list",
+        "lab_read",
+        "lab_import",
+        "lab_check",
+        "lab_apply",
+    ]
     assert agent["tool_screenshots"] == 3
     assert "auto_route" not in agent
 
@@ -42,7 +51,7 @@ def test_loader_keeps_max_tool_output(monkeypatch):
     monkeypatch.setattr(
         "agentforge.config._config_with_example_fallback", lambda path: ROOT / "custom_agents.example.yaml"
     )
-    runtime = SimpleNamespace(custom_agents={}, _raw_config={})
+    runtime: Any = SimpleNamespace(custom_agents={}, _raw_config={})
     ws_endpoint.SearchRuntime._load_custom_agents(runtime)
     assert runtime.custom_agents["@design"]["max_tool_output"] == 0
     assert "max_tool_output" not in runtime.custom_agents["@trip"]
@@ -73,6 +82,7 @@ def test_prompt_example_passes_the_check():
             "props": {key: {"type": "string"} for key in ("type", "label", "variant")},
         },
     }
+    assert example
     assert check_page(example.group(1), catalogue) == []
 
 

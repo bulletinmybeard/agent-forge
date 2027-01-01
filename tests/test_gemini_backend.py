@@ -111,7 +111,7 @@ def _fake_agy(tmp_path: Path, plugins: str) -> Path:
     fake = tmp_path / "agy"
     fake.write_text(
         "#!/bin/sh\n"
-        f'if [ "$1" = plugin ]; then echo \'{plugins}\'; exit 0; fi\n'
+        f"if [ \"$1\" = plugin ]; then echo '{plugins}'; exit 0; fi\n"
         "cat > /dev/null\n"
         'printf \'{"event":"result","result":{"status":"SUCCESS","response":"guard=%s cwd=%s","usage":{}}}\\n\' '
         '"$AGENTFORGE_GEMINI_GUARD" "$(basename "$(pwd)")"\n'
@@ -172,7 +172,7 @@ def test_empty_reply_with_tools_is_retried(monkeypatch):
         "t"
 
     resp = _backend().chat([{"role": "user", "content": "x"}], tools=[t])
-    assert [tc["name"] for tc in resp.tool_calls] == ["t"]
+    assert [tc["name"] for tc in resp.tool_calls or []] == ["t"]
 
 
 def test_example_yaml_loads_and_effort_maps_match_the_tier_map(tmp_path):
@@ -206,14 +206,27 @@ def test_guard_script_allows_only_staged_image_reads(tmp_path):
 
     def decision(payload: dict) -> str:
         out = subprocess.run(
-            [sys.executable, str(script)], input=json.dumps(payload), capture_output=True, text=True, env=env, check=True
+            [sys.executable, str(script)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
         ).stdout
         return json.loads(out)["decision"]
 
-    assert decision({"toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "image-0.png")}}, "cwd": str(tmp_path)}) == "allow"
+    assert (
+        decision(
+            {"toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "image-0.png")}}, "cwd": str(tmp_path)}
+        )
+        == "allow"
+    )
     assert decision({"toolCall": {"name": "read_file", "args": {"Path": "/etc/hosts"}}}) == "deny"
     assert decision({"toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / ".." / "x.png")}}}) == "deny"
-    assert decision({"toolCall": {"name": "run_command", "args": {"CommandLine": f"cat {tmp_path}/image-0.png"}}}) == "deny"
+    assert (
+        decision({"toolCall": {"name": "run_command", "args": {"CommandLine": f"cat {tmp_path}/image-0.png"}}})
+        == "deny"
+    )
     assert decision({"toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "notes.txt")}}}) == "deny"
     assert decision({"toolCall": "not a dict"}) == "deny"
     img = str(tmp_path / "image-0.png")

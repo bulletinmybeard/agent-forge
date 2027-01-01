@@ -121,7 +121,7 @@ def test_kind_reaches_the_browser(monkeypatch):
 def test_kind_survives_a_reload():
     asked = {"type": "confirm.request", "request_id": "c", "prompt": "Split?", "kind": "sub_agents"}
     found = unanswered_confirm_request([{"type": "confirm_prompt", "content": "Split?", "metadata": asked}])
-    assert found["kind"] == "sub_agents"
+    assert found and found["kind"] == "sub_agents"
 
 
 def test_other_tools_unchanged():

@@ -59,7 +59,6 @@ automatic trimming.
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import asyncio
 import json
@@ -68,6 +67,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from agentforge.limits import limit as _cfg_limit
 
 logger = logging.getLogger(__name__)
 

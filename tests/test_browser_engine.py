@@ -6,6 +6,7 @@ import asyncio
 import subprocess
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,7 @@ LISTED = BrowserSettings(enabled=True, allowed_hosts=("localhost",))
 @asynccontextmanager
 async def browser(settings=LISTED):
     events = []
-    made = BrowserEngine(settings, lambda name, data: events.append((name, data)))
+    made: Any = BrowserEngine(settings, lambda name, data: events.append((name, data)))
     made.events = events
     try:
         version = await made.probe()
@@ -202,17 +203,18 @@ def test_picture_hides_passwords():
 
 
 def test_close_and_crash():
-    def running(b):
-        commands = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
-        return b.proxy_url in commands
+    def running(url):
+        # Without -ww, ps on Linux cuts the lines at $COLUMNS, which importing readline sets to 80.
+        command = ["ps", "-axww", "-o", "command"]
+        return url in subprocess.run(command, capture_output=True, text=True, check=True).stdout
 
     async def steps(b, server):
         await b.open(f"{server.url}/login")
-        assert running(b)
         url = b.proxy_url
+        assert running(url)
         await b.close()
         assert b.state() == {"open": False}
-        assert url not in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+        assert not running(url)
         assert "crashed" not in dict(b.events)
         await b.open(f"{server.url}/login")
         crash = await b._browser.new_browser_cdp_session()

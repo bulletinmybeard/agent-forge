@@ -141,7 +141,7 @@ def test_bulk_deletes_cancel_jobs(world, monkeypatch, tmp_path):
     monkeypatch.setattr(api_user_data, "clear_session_attachments", lambda *a, **k: 0)
     monkeypatch.setattr(api_user_data, "_memory_status", lambda: "cleared")
     monkeypatch.setattr(api_user_data, "get_upload_base", lambda: tmp_path)
-    path = next(r.path for r in api_user_data.router.routes if r.path.endswith("/delete"))
+    path = next(path for r in api_user_data.router.routes if (path := getattr(r, "path", "")).endswith("/delete"))
     assert world.client.post(path, json={"confirm": "delete"}).status_code == 200
     assert all_cancelled(world)
 

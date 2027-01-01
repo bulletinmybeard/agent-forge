@@ -273,7 +273,7 @@ def test_history_pair(world, monkeypatch):
     history_world(world)
     monkeypatch.setattr(ws_endpoint, "_get_instructions_for_context", lambda *a: [])
     monkeypatch.setattr(ws_endpoint, "_get_facts_for_context", lambda *a: [])
-    turns = ws_endpoint._build_conversation_history(world.chat, "s1")
+    turns = ws_endpoint._build_conversation_history(world.chat, "s1") or []
     assert [turn["role"] for turn in turns] == ["user", "assistant", "user", "assistant"]
     assert "[Automatic: the sub-agents finished]" in turns[2]["content"]
     assert "All fine." in turns[3]["content"]
@@ -295,7 +295,7 @@ def test_status_lines(world, monkeypatch):
     text = reply.status_lines("s1")
     assert "- web-01: done" in text and "- db-01: running" in text
     monkeypatch.setattr(ws_endpoint, "_get_facts_for_context", lambda *a: [])
-    turns = ws_endpoint._build_conversation_history(world.chat, "s1")
+    turns = ws_endpoint._build_conversation_history(world.chat, "s1") or []
     assert any(turn["role"] == "system" and "- db-01: running" in turn["content"] for turn in turns)
     assert not any(
         "- db-01" in str(turn) for turn in ws_endpoint._build_conversation_history(world.chat, "s1", True) or []

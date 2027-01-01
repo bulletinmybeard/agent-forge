@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import types
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -63,7 +63,11 @@ def test_build_prompt_flattens_roles_and_tools():
         [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "lookup", "arguments": {"q": "x"}}}]},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"function": {"name": "lookup", "arguments": {"q": "x"}}}],
+            },
             {"role": "tool", "content": "res", "tool_name": "lookup"},
         ],
         [lookup],
@@ -191,16 +195,14 @@ def test_empty_reply_with_tools_is_retried(monkeypatch):
 
     replies = iter([ev("{}"), ev(""), ev('{"name":"t","arguments":{}}')])
     monkeypatch.setattr(c, "_target_role", lambda: None)
-    monkeypatch.setattr(
-        c, "run_codex_request", lambda req: {"stdout": next(replies), "stderr": "", "returncode": 0}
-    )
+    monkeypatch.setattr(c, "run_codex_request", lambda req: {"stdout": next(replies), "stderr": "", "returncode": 0})
     b = object.__new__(c.CodexBackend)
-    b._profile = types.SimpleNamespace(model="gpt-6-sol", extra_body={}, timeout=5, parse_thinking=False)
+    b._profile = cast(Any, types.SimpleNamespace(model="gpt-6-sol", extra_body={}, timeout=5, parse_thinking=False))
 
     def t(path: str = ""):
         "t"
 
-    assert [tc["name"] for tc in b.chat([{"role": "user", "content": "x"}], tools=[t]).tool_calls] == ["t"]
+    assert [tc["name"] for tc in b.chat([{"role": "user", "content": "x"}], tools=[t]).tool_calls or []] == ["t"]
 
 
 def test_argv_disables_codex_builtin_surfaces():
@@ -221,14 +223,13 @@ def test_raw_newlines_in_tool_call_string_still_parse():
     text = '{"name":"shell","arguments":{"command":"python3 - <<\'PY\'\nprint(1)\nPY","timeout":"120"}}'
     out = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": text}})
     b = object.__new__(c.CodexBackend)
-    b._profile = types.SimpleNamespace(model="gpt-6-sol", extra_body={}, timeout=5, parse_thinking=False)
+    b._profile = cast(Any, types.SimpleNamespace(model="gpt-6-sol", extra_body={}, timeout=5, parse_thinking=False))
     resp = b._wrap(out, "", 0)
-    assert [tc["name"] for tc in resp.tool_calls] == ["shell"]
+    assert [tc["name"] for tc in resp.tool_calls or []] == ["shell"]
 
 
 def test_unparseable_tool_call_counts_as_empty_for_retry():
     from agentforge.backends import codex as c
-
     from agentforge.client import ChatResponse
 
     resp = ChatResponse(content='{"name":"shell","arguments":{"command":"x" broken', tool_calls=None)

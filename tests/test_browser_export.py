@@ -470,12 +470,14 @@ def test_numbered_elements(tmp_path, monkeypatch):
 
         def number(outline, text):
             line = next(line for line in outline.split("\n") if text in line)
-            return re.search(r"\[((?:f\d+)?e\d+)\]", line)[1]
+            found = re.search(r"\[((?:f\d+)?e\d+)\]", line)
+            assert found
+            return found[1]
 
         await do("start", url=f"{server.url}/table")
         page = (await do("read", what="page"))["text"]
         cell, row = number(page, "Port 1: A Free"), number(page, "row ")
-        second = [line for line in page.split("\n") if "Show details" in line][1]
+        second = number([line for line in page.split("\n") if "Show details" in line][1], "Show details")
         count, frame = number(page, "2 rows"), number(page, "In frame")
         remove = number(page, "Remove first")
 
@@ -495,7 +497,7 @@ def test_numbered_elements(tmp_path, monkeypatch):
         assert len(world.db.runs("s1")[0]["steps"]) == 1
 
         assert (await check("value", {"ref": cell}, "Port 1: A Free"))["ok"]
-        assert (await check("visible", {"ref": re.search(r"\[(e\d+)\]", second)[1]}))["ok"]
+        assert (await check("visible", {"ref": second}))["ok"]
         await do("act", action="click", target={"ref": frame})
         # A step that reads names itself does not end the numbers.
         await do("act", action="click", target=f"[{remove}]")

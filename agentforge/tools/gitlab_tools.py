@@ -20,7 +20,6 @@ Usage::
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import json
 import os
@@ -33,6 +32,8 @@ from urllib.request import Request, urlopen
 
 import yaml
 from chalkbox.logging.bridge import get_logger
+
+from agentforge.limits import limit as _cfg_limit
 
 from .registry import tool
 

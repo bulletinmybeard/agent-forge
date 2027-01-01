@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 from urllib.parse import parse_qs, quote, urlsplit
 
 PASSWORD = "correct-horse&1"
@@ -55,8 +56,18 @@ document.querySelector('x-box').attachShadow({mode: 'open'}).innerHTML =
 </script>"""
 
 
+class _Site(ThreadingHTTPServer):
+    daemon_threads = True
+    paths: list[str]
+    url: str
+
+
 class _Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
+    @property
+    def paths(self) -> list[str]:
+        return cast(_Site, self.server).paths
+
+    def log_message(self, format, *args):
         pass
 
     def _send(self, body: str, status: int = 200, kind: str = "text/html", **headers):
@@ -70,7 +81,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):  # noqa: N802
-        self.server.paths.append(self.path)
+        self.paths.append(self.path)
         at = urlsplit(self.path)
         signed_in = "sid=ok" in (self.headers.get("Cookie") or "")
         if at.path == "/login":
@@ -126,9 +137,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send("<p id=t></p><script>let n=0;setInterval(()=>t.textContent=++n,50)</script>")
         elif at.path == "/blank-first":
             # A dev server can send its error before the page listens. Then it is lost.
-            self._send(
-                "<title>Error</title>" if self.server.paths.count(self.path) == 1 else "<p>Cannot find module</p>", 500
-            )
+            self._send("<title>Error</title>" if self.paths.count(self.path) == 1 else "<p>Cannot find module</p>", 500)
         elif at.path == "/dev-error":
             self._send(BROKEN, 500)
         elif at.path == "/keys":
@@ -145,7 +154,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send("gone", 404)
 
     def do_POST(self):  # noqa: N802
-        self.server.paths.append(f"POST {self.path}")
+        self.paths.append(f"POST {self.path}")
         form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
         if self.path == "/post-blank":
             self._send("<title>Error</title>", 500)
@@ -160,8 +169,7 @@ class _Handler(BaseHTTPRequestHandler):
 @contextmanager
 def site():
     """Yields ``http://localhost:PORT``. ``.paths`` of the server lists what was asked for."""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    server.daemon_threads = True
+    server = _Site(("127.0.0.1", 0), _Handler)
     server.paths = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     server.url = f"http://localhost:{server.server_port}"

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from agentforge.agent import AgentLoop
 from agentforge.client import ChatResponse
 from agentforge.tools.registry import ToolRegistry
+from web.server import ws_endpoint
 from web.server.ws_endpoint import _light_route_tool_budget
 
 
@@ -48,7 +49,9 @@ def test_nudge_once_then_force_final_answer():
     assert ctx.result == "final answer"
 
 
-def test_budget_only_on_the_light_route():
+def test_budget_only_on_the_light_route(monkeypatch):
+    # The defaults, not the limits from this machine's config or the example file.
+    monkeypatch.setattr(ws_endpoint, "get_config", lambda: SimpleNamespace(get=lambda _key, default: default))
     assert _light_route_tool_budget("agent-light") == (5, 10)
     assert _light_route_tool_budget("agent") == (None, None)
     assert _light_route_tool_budget("agent-heavy") == (None, None)

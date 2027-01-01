@@ -60,7 +60,7 @@ def test_success_text(server):
 
 
 def test_tasks_as_json_text(server):
-    spawn_agents('[{"name": "a", "task": "x"}, {"name": "b", "task": "y"}]', "r")  # ty: ignore[invalid-argument-type]
+    spawn_agents('[{"name": "a", "task": "x"}, {"name": "b", "task": "y"}]', "r")
     assert server.bodies[0][1]["tasks"][1] == {"name": "b", "task": "y"}
 
 
@@ -105,6 +105,6 @@ def test_override_only_for_web_agent_chats(switch):
 
 def test_planner_skipped_when_offered():
     assert _parallel_blocked(True, "agent", None, sub_agents_offered=False) is None
-    assert "spawn_agents" in _parallel_blocked(True, "agent", None, sub_agents_offered=True)
+    assert "spawn_agents" in (_parallel_blocked(True, "agent", None, sub_agents_offered=True) or "")
     assert _parallel_blocked(False, "agent", None, sub_agents_offered=False)
     assert _parallel_blocked(True, "pipeline", None, sub_agents_offered=False)

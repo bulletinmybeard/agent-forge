@@ -22,7 +22,6 @@ Usage::
 """
 
 from __future__ import annotations
-from agentforge.limits import limit as _cfg_limit
 
 import os
 import platform
@@ -34,6 +33,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from chalkbox.logging.bridge import get_logger
+
+from agentforge.limits import limit as _cfg_limit
 
 from .protected_paths import write_denied
 from .registry import tool
@@ -1114,7 +1115,9 @@ def dir_size(path: str) -> str:
 
 
 @tool
-def grep_text(path: str, pattern: str, recursive: bool = True, max_results: int = _cfg_limit("grep_results", 50)) -> str:
+def grep_text(
+    path: str, pattern: str, recursive: bool = True, max_results: int = _cfg_limit("grep_results", 50)
+) -> str:
     """Search for a text string inside local files (case-insensitive).
 
     When to use: Find where a specific string, function name, variable, or
