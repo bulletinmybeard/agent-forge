@@ -333,6 +333,14 @@ Structured movie, TV, and person lookups from [The Movie Database](https://www.t
 
 `decide` calls Ollama's `POST /v1/systemone` — a decision pass, not a chat completion. It returns probabilities for `choice`, `noul` (yes/no), and `score` questions (1-64 of them), with up to 4 images (4 MiB each, 8 MiB total). `clef:cloud` needs an Ollama server at **0.40.6** or later; an older one returns `404 page not found`.
 
+## Session notes
+
+| Tool           | Description                                                                       |
+| -------------- | --------------------------------------------------------------------------------- |
+| `session_note` | Save a note to the Session Canvas and as an instruction for the session (confirms) |
+
+For "make a note" and "remember this" requests. A note has at most 500 characters and belongs to that chat only. With `remember: false` it goes on the canvas without becoming an instruction. To save one yourself without a model call, use `@memo` (see [modes.md](modes.md#built-in-modes)).
+
 ## Sub-agents
 
 | Tool           | Description                                                              |

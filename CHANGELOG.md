@@ -16,12 +16,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `@chat` can draw a picture (SVG) in its reply, for the web UI
 - `@design` pages can run their own JavaScript
 - `@design` can change Tinker Lab components or make new ones as drafts, shown live on the page. Tools `design_component_save`, `lab_list`, `lab_read`, `lab_import`, `lab_check`, `lab_apply`, migration `013_design_components`. `lab_apply` always waits for your answer, also in a chat set to accept everything. Before writing, Biome, `tsc` and the tests run in a temporary copy of the checkout, and only drafts that add no findings are written. Drafts carry their test file. The tests are model-written code and run with your permissions. Set `design.tinker_lab_path` (`framework-config.yaml`) where the checkout is, and add the tools to the `design` agent
+- **`@browser`.** Tests a website in a temporary Chrome on the machine of a local worker, with a live view, takeover, a verdict from the checks, and passwords the model never sees. The model points at elements by number. It uploads a file when the prompt has its full path. A finished run can be downloaded as a test for pytest, JavaScript or TypeScript. Off by default. Tools `browser_*`, routes under `/api/browser`, migration `015_browser_runs`. Setup is in `docs/tools.md`
+- **Sub-agents.** `spawn_agents` hands independent parts of an `@agent` or `@search` prompt to background runs, each in its own child chat, and posts one combined reply. Off by default (`sub_agents.enabled` in `framework-config.yaml`). Migration `014_sub_agents`
+- **`codex` and `gemini` providers.** They run the Codex CLI and the Antigravity CLI (`agy`) on the local worker, with the account signed in there. Templates are in `profiles/providers/`. `gemini` needs the guard plugin from `agentforge/backends/gemini_guard` and refuses to run without it. Replies are not streamed
+- Effort levels work per provider: `codex.yaml` and `gemini.yaml` can have `efforts` and `effort_maps`, like `ollama.yaml`
+- **Session notes.** `@memo <note>` saves a note to the Session Canvas and as an instruction for the rest of the session, without a model call. `@agent` can do the same with the `session_note` tool, and "make a note that ..." inside a plain, `@chat` or `@agent` prompt is saved before the rest runs
+- **`code_edit`** takes `old_text` and `new_text` to replace an exact passage without a model
+- **`system_timeouts:` block** (`config.yaml`) for the wait limits of model calls, shell commands, scheduled commands, monitor checks, `@film` jobs, confirmations and password prompts. `service.run_timeout_seconds` caps a whole run (600 by default)
+- `dispatch.tools_worker_concurrency` (`tool_routing.yaml`) sets how many jobs a tools worker runs at once. The file sets 8, a missing key means 4
+- `scripts/setup-local-worker.sh` also sets up the worker on Linux, as a systemd user service
+- `scripts/deploy-remote.sh` prints how long each step took
 - **`tool_output:` block** (`framework-config.yaml`, overridden by `config.yaml`). Caps a tool result per run type: `default`, `agent`, `logs`, `sql`, `custom_agent`. `0` means no cap. Lookup order is `tool_output.<key>`, then `tool_output.default`, then the built-in value. A custom agent's own `max_tool_output` wins. Helpers live in `agentforge/tool_output.py`
 - **`limits:` block** (`framework-config.yaml`). The size and count caps that were hardcoded in tool and server code now read from it (`agentforge/limits.py`). `0` or a negative value means no limit. Covers history trimming (`history_turns`, `history_tokens`, `history_*_msg_chars`), file, data, test, CLI, HTTP, git, GitLab, Redis, web fetch, Gmail, Drive and mail bodies, put.io walks, review and builder inputs, scheduler and job output, caches and the result store, audit and classifier logs, Loki lines, memory and fact extraction, and the default context size. Every default equals the previous hardcoded value. Several values are read at import, so a change needs a server restart
-- `scripts/deploy-remote-local-build.sh`: same flow as `deploy-remote.sh`, but the images are built locally for the remote's platform, copied with `docker save | gzip | scp`, and loaded with `docker load`. The remote runs `up -d --no-build`
 
 ### Changed
 
+- **Custom agents and routing.** A prompt without an `@alias` only reaches a custom agent that has `auto_route: true`. Before, every custom agent was offered to the router. Add the key to the agents in your `custom_agents.yaml` that should still be picked. Connector agents stay routable unless set to `false`
+- **File writes.** `write_file` and `append_file` no longer ask inside `file_write.auto_accept_paths` (`framework-config.yaml`), which is `/tmp` when the key is missing. Set it to `[]` to be asked every time
+- **Admin files.** Signed-in users who are not admins can no longer change `config.yaml`, `.env`, `profiles/`, `plugins/` and the other admin files with the file tools. For shell commands the check is best effort. `security.protected_paths` adds more paths
+- The mode classifier is set in `routing.classifier` (`framework-config.yaml`): threshold, hint and profile
+- The Docker builds keep installed dependencies when only code changed
 - **`@cloud` and custom agents.** `_run_custom_agent` took a fixed 12000-character tool output cap and ignored `agent.max_tool_output`. It now uses `tool_output.custom_agent` (64000 by default), or the agent's own `max_tool_output`. `@cloud` sets `0`. `@logs`, `@sql`, and `@agent` read `tool_output.logs`, `.sql`, and `.agent` (12000, 32000, 64000)
 - **`AgentLoop`** takes its default cap from `tool_output.default`. Clipping only runs when the cap is above `0`
 - **`putio_list_files`** returns compact JSON without `parent_id` per item. A 169-item folder fits in about a third of the characters. `putio_empty_folder_preview` and `putio_walk_max_items` come from `limits`
@@ -29,6 +43,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Prompt Lab.** `POST /api/prompt-lab/run` passed each entry of `images` on unchecked, and the Bedrock and Codex providers opened an entry that named a file on the server. The entries are now decoded first, and anything that is not base64 gets a 400
+- **Command guard.** `rm` later in a compound command, such as `ls | while read f; do rm "$f"; done`, was treated as safe because only the start of the command was checked
+- **`code_edit`.** Nothing is written when the model's answer is cut off
+- **Long answers.** An answer that hits the output cap is kept and continued instead of started over
+- `@agent` is told to answer when it keeps checking a file after a small fix
+- Tool calls that Ollama returns as text (seen with Kimi) are run instead of shown
 - **`@cloud`.** Listing a large put.io folder no longer stops after about 50 items with `[... truncated N characters ...]`. The root folder (169 items) now comes back complete at every effort level
 - A page written as text is no longer read as calls to tools named after its form fields
 - **Custom agents.** `max_tool_output` in `custom_agents.yaml` was dropped while loading, so the agent always got `tool_output.custom_agent`

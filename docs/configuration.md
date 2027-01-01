@@ -29,6 +29,20 @@ Embeddings default to local Ollama, whatever the prompts use. Move them to a clo
 
 A client can override model, temperature and `max_tokens` per role for one session with `overrides.profiles` (see [api.md](api.md#the-agent-websocket-wschat)). To compare models across providers, see [model-catalog.md](model-catalog.md).
 
+### Codex and Gemini
+
+These two run a CLI with the account signed in there, not an API key. The CLI runs on the local worker, never in the containers.
+
+| Provider | CLI                     | Before the first run, on the worker's machine                                  |
+| -------- | ----------------------- | ------------------------------------------------------------------------------ |
+| `codex`  | `codex` (Codex CLI)     | `codex login`                                                                  |
+| `gemini` | `agy` (Antigravity CLI) | `agy login`, then `agy plugin install <repo>/agentforge/backends/gemini_guard` |
+
+- The guard plugin stops `agy` from using its own shell, file and browser tools in AgentForge runs. Without it the provider refuses to run.
+- If the worker does not find the CLI, set `AGENTFORGE_CODEX_BIN` or `AGENTFORGE_AGY_BIN` there.
+- Replies arrive whole, not streamed. `temperature`, `max_tokens` and the other sampling settings have no effect.
+- `codex.yaml` and `gemini.yaml` can have `efforts` and `effort_maps`, like `ollama.yaml`. The `efforts` list must be the same in every file that has one.
+
 ## Size and round caps
 
 Caps are config, not code. They live in `framework-config.yaml`, and `0` means no cap.
@@ -40,6 +54,24 @@ Caps are config, not code. They live in `framework-config.yaml`, and `0` means n
 | `limits:`      | History, file, web, mail, cache and log sizes                                     |
 
 A custom agent can set its own `max_tool_output` and `max_iterations`. `@research` has its own block, `research:`.
+
+## Wait limits
+
+`system_timeouts:` in `config.yaml` holds the core waits in seconds. A missing or invalid value uses the default.
+
+| Key                                | Default | Limits                                                |
+| ---------------------------------- | ------- | ----------------------------------------------------- |
+| `model_call_seconds`               | 600     | One model call in `@logs` and `@agent` runs           |
+| `shell_min_seconds`                | 600     | Lower shell timeouts are raised to this               |
+| `shell_long_running_seconds`       | 900     | Installs and builds get at least this                 |
+| `scheduled_command_seconds`        | 600     | A scheduled command run by the web process            |
+| `scheduled_command_worker_seconds` | 120     | A scheduled command run by the queue worker           |
+| `monitor_check_seconds`            | 120     | "Check now" on a monitor, when run in the web process |
+| `film_job_seconds`                 | 3600    | One `@film` queue job                                 |
+| `confirm_wait_seconds`             | 290     | Waiting for your yes or no                            |
+| `secret_wait_seconds`              | 300     | Waiting for a sudo password                           |
+
+`service.run_timeout_seconds` (600) caps a whole run, all model and tool calls together. Keep it below `dispatch.agent_timeout_seconds` in `tool_routing.yaml`, or the queue ends the run first.
 
 ## Model instructions
 

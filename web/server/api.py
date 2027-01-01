@@ -11,6 +11,7 @@ py-mini-ai-framework's AIProfile objects.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re as _re
 import subprocess
@@ -1685,6 +1686,20 @@ class PromptLabResponse(BaseModel):
     refined_prompt: str | None = None
 
 
+def _decode_prompt_lab_images(images: list[str]) -> list[bytes]:
+    """Providers open an image string that names a file, so a caller's string must never reach them."""
+    decoded = []
+    for number, image in enumerate(images, 1):
+        try:
+            data = base64.b64decode(image, validate=True)
+        except ValueError:
+            data = b""
+        if not data:
+            raise HTTPException(status_code=400, detail=f"image {number} is not valid base64")
+        decoded.append(data)
+    return decoded
+
+
 @router.post("/prompt-lab/run", response_model=PromptLabResponse)
 async def run_prompt_lab(req: PromptLabRequest) -> PromptLabResponse:
     """Run the same prompt across multiple AI profiles in parallel.
@@ -1699,6 +1714,7 @@ async def run_prompt_lab(req: PromptLabRequest) -> PromptLabResponse:
         raise HTTPException(status_code=400, detail="prompt is required")
     if not req.profiles:
         raise HTTPException(status_code=400, detail="at least one profile is required")
+    images = _decode_prompt_lab_images(req.images or [])
 
     # Refine the opening prompt once (when enabled). The same refined text feeds
     # every profile. No-op + returns the original when refinement is off.
@@ -1709,11 +1725,8 @@ async def run_prompt_lab(req: PromptLabRequest) -> PromptLabResponse:
     if req.system and req.system.strip():
         messages.append({"role": "system", "content": req.system.strip()})
     user_msg: dict = {"role": "user", "content": effective_prompt}
-    # Attach images on the user message if provided. Framework backends
-    # accept either raw bytes or base64 strings — we always pass base64
-    # since the wire format from clients is JSON.
-    if req.images:
-        user_msg["images"] = req.images
+    if images:
+        user_msg["images"] = images
     messages.append(user_msg)
 
     async def _run_one(name: str) -> PromptLabResult:
