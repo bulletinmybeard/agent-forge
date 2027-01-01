@@ -85,3 +85,16 @@ def test_version_mutations_still_blocked():
     assert _shell("npm version patch") is False
     assert _shell("npm install --version") is False  # install is not info-only
     assert _shell("npm install express") is False
+
+
+def test_redirect_without_spaces_is_a_write():
+    assert _shell("echo x>>notes.md") is False
+    assert _shell("cat a>b") is False
+    assert _shell("echo x>|notes.md") is False
+
+
+def test_fd_redirects_and_devnull_stay_read_only():
+    assert _shell("ls 2>&1") is True
+    assert _shell("ls 2>/dev/null") is True
+    assert _shell("ls &>/dev/null") is True
+    assert _shell('echo "a > b"') is True

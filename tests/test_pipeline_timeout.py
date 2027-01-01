@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import sys
 import threading
 
 import pytest
 
+import app.config as app_config
 from web.server.ws_endpoint import _cancellable_wait
 
 
@@ -56,3 +59,19 @@ async def test_finished_call_returns_its_result():
 
     assert await _cancellable_wait(ok(), cancel, timeout=2) == 7
     assert not cancel.is_set()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [({}, 600.0), ({"service": {"run_timeout_seconds": 840}}, 840.0)],
+)
+def test_run_timeout_comes_from_yaml(monkeypatch, raw, expected):
+    monkeypatch.delenv("AGENTFORGE_RUN_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr("agentforge.config.load_merged_yaml", lambda *_: raw)
+    # The YAML is read at import, so load a second copy of the module.
+    spec = importlib.util.spec_from_file_location("app_config_under_test", app_config.__file__)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+
+    assert module.settings.run_timeout_seconds == expected

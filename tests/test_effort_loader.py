@@ -249,3 +249,66 @@ def test_bedrock_rejects_efforts(tmp_path: Path):
     )
     with pytest.raises(ValueError, match=r"bedrock\.yaml: unknown top-level key\(s\) \['efforts'\]"):
         load_merged_yaml(tmp_path / "config.yaml")
+
+
+_CODEX_PROFILES = """\
+profiles:
+  codex-low:
+    abstract: true
+    provider: codex
+    model: gpt-6-sol
+  codex-med:
+    abstract: true
+    provider: codex
+    model: gpt-6-sol
+  codex-high:
+    abstract: true
+    provider: codex
+    model: gpt-6-sol
+"""
+
+_CODEX_OVERRIDE = "provider_override_map:\n  coder: codex-med\n  agent-light: codex-med\n"
+_CODEX_MAPS = """\
+effort_maps:
+  low:
+    coder: codex-low
+    agent-light: codex-low
+  high:
+    coder: codex-high
+    agent-light: codex-high
+"""
+
+
+def test_codex_efforts_resolve_like_ollama(tmp_path: Path):
+    _layout(
+        tmp_path,
+        _PROFILES + _OVERRIDE + _EFFORTS + _MAPS,
+        {"codex.yaml": _CODEX_PROFILES + _CODEX_OVERRIDE + _EFFORTS + _CODEX_MAPS},
+    )
+    cfg = _load(tmp_path)
+    assert cfg._compute_active_map("codex") == {"coder": "codex-med", "agent-light": "codex-med"}
+    assert cfg._compute_active_map("codex", "low")["coder"] == "codex-low"
+    assert cfg._compute_active_map("codex", "high")["agent-light"] == "codex-high"
+    # Ollama maps are untouched by Codex's levels.
+    assert cfg._compute_active_map("ollama", "low") == _LOW_MAP
+    by_name = {lv["name"]: lv["map"] for lv in cfg.effort_levels("codex")["levels"]}
+    assert by_name["medium"]["coder"] == "codex-med" and by_name["low"]["coder"] == "codex-low"
+
+
+def test_codex_medium_block_is_rejected_like_ollama(tmp_path: Path):
+    bad = _CODEX_MAPS + "  medium:\n    coder: codex-med\n    agent-light: codex-med\n"
+    _layout(tmp_path, _PROFILES + _OVERRIDE, {"codex.yaml": _CODEX_PROFILES + _CODEX_OVERRIDE + _EFFORTS + bad})
+    with pytest.raises(ValueError, match="must not contain 'medium'"):
+        load_merged_yaml(tmp_path / "config.yaml")
+
+
+def test_codex_efforts_must_match_ollama_order(tmp_path: Path):
+    other = "efforts:\n  - medium\n  - high\n"
+    maps = "effort_maps:\n  high:\n    coder: codex-high\n    agent-light: codex-high\n"
+    _layout(
+        tmp_path,
+        _PROFILES + _OVERRIDE + _EFFORTS + _MAPS,
+        {"codex.yaml": _CODEX_PROFILES + _CODEX_OVERRIDE + other + maps},
+    )
+    with pytest.raises(ValueError, match="must match"):
+        load_merged_yaml(tmp_path / "config.yaml")

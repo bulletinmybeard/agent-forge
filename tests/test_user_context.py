@@ -22,8 +22,9 @@ from web.server.identity import (
     reset_current_user,
     set_current_user,
 )
+from web.server.memory_policy import should_inject_facts
 from web.server.user_context import first_name, instructions_for_caller
-from web.server.ws_endpoint import _inject_user_context
+from web.server.ws_endpoint import _custom_agent_prompt, _inject_user_context
 
 _FILE = "- Name: Ada Lovelace\nlikes files\n"
 _OTHER = "- Name: Nia Example\nkeeps lists\n"
@@ -158,3 +159,16 @@ def test_instruction_save_does_not_touch_the_admin_file(tmp_path, monkeypatch):
     finally:
         set_auth_database(None)
         _restore_db(previous)
+
+
+def test_the_browser_gets_nothing_about_the_user(tmp_path, monkeypatch):
+    _file(tmp_path, monkeypatch)
+
+    def prompt(mode):
+        return _custom_agent_prompt("Base.", mode, "/home/ada/work", cast(Any, None))
+
+    assert "Ada Lovelace" in prompt("custom:other") and "/home/ada/work" in prompt("custom:other")
+    # It types into public websites.
+    assert prompt("custom:browser") == "Base."
+    assert should_inject_facts("custom:other", incognito=False)
+    assert not should_inject_facts("custom:browser", incognito=False)
